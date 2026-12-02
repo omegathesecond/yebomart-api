@@ -1,6 +1,6 @@
 import { prisma } from '@config/prisma';
 import { JWTUtil, ITokenPayload } from '@utils/jwt';
-import { UserRole } from '@prisma/client';
+import { Prisma, UserRole } from '@prisma/client';
 import { getCountryMetadata } from '@config/countries';
 import { verifyPin, dummyPinHash } from '@utils/hash';
 import { phoneCandidates } from '@utils/phone';
@@ -49,16 +49,16 @@ function getCountryFromPhone(phone: string): string | null {
   return null;
 }
 
+const publicShopSelect = Prisma.validator<Prisma.ShopSelect>()({
+  id: true, name: true, ownerName: true, ownerPhone: true, ownerEmail: true,
+  businessType: true, assistantName: true, currency: true, timezone: true,
+  address: true, logoUrl: true, countryCode: true, phoneCountryCode: true,
+  currencySymbol: true, taxRate: true, taxInclusive: true, taxNumber: true,
+  createdAt: true, updatedAt: true,
+});
+type PublicShop = Prisma.ShopGetPayload<{ select: typeof publicShopSelect }>;
 interface LoginResult {
-  shop: {
-    id: string;
-    name: string;
-    ownerName: string;
-    businessType: string;
-    assistantName: string;
-    currency: string;
-    timezone: string;
-  };
+  shop: PublicShop;
   user?: {
     id: string;
     name: string;
@@ -68,10 +68,8 @@ interface LoginResult {
   refreshToken?: string;
 }
 
-function signInShop(shop: LoginResult['shop']): LoginResult['shop'] {
-  return { id: shop.id, name: shop.name, ownerName: shop.ownerName,
-    businessType: shop.businessType, assistantName: shop.assistantName,
-    currency: shop.currency, timezone: shop.timezone };
+function signInShop(shop: PublicShop): PublicShop {
+  return Object.fromEntries(Object.keys(publicShopSelect).map(k => [k, shop[k as keyof PublicShop]])) as PublicShop;
 }
 
 interface YeboIDSignInResult {
@@ -97,7 +95,7 @@ export class AuthService {
   static async signInWithYeboID(
     yeboidUserId: string,
     accessToken: string,
-    signupOverrides?: { shopName?: string; businessType?: string; assistantName?: string },
+    signupOverrides?: { shopName?: string; businessType?: string; assistantName?: string; countryCode?: string; phoneCountryCode?: string },
   ): Promise<YeboIDSignInResult> {
     const existing = await prisma.shop.findUnique({ where: { ownerYeboidSub: yeboidUserId } });
 
@@ -126,7 +124,7 @@ export class AuthService {
     }
 
     const ownerPhone = profile.phone_number;
-    const resolvedCountry = getCountryFromPhone(ownerPhone) ?? profile.country ?? 'SZ';
+    const resolvedCountry = signupOverrides?.countryCode ?? getCountryFromPhone(ownerPhone) ?? profile.country ?? 'SZ';
     const country = getCountryMetadata(resolvedCountry);
 
     const shop = await prisma.shop.create({
@@ -305,27 +303,7 @@ export class AuthService {
   static async getMeByYeboID(yeboidUserId: string) {
     const shop = await prisma.shop.findUnique({
       where: { ownerYeboidSub: yeboidUserId },
-      select: {
-        id: true,
-        name: true,
-        ownerName: true,
-        ownerPhone: true,
-        ownerEmail: true,
-        businessType: true,
-        assistantName: true,
-        currency: true,
-        timezone: true,
-        address: true,
-        logoUrl: true,
-        countryCode: true,
-        phoneCountryCode: true,
-        currencySymbol: true,
-        // Tax / VAT — needed by the POS to show/charge tax and print the VAT number.
-        taxRate: true,
-        taxInclusive: true,
-        taxNumber: true,
-        createdAt: true,
-      },
+      select: publicShopSelect,
     });
     if (!shop) throw new Error('Shop not found for this YeboID user');
     return { shop, role: 'OWNER' as const };
@@ -336,15 +314,7 @@ export class AuthService {
       where: { id: userId },
       include: {
         shop: {
-          select: {
-            id: true,
-            name: true,
-            ownerName: true,
-            businessType: true,
-            assistantName: true,
-            currency: true,
-            timezone: true,
-          },
+          select: publicShopSelect,
         },
       },
     });
