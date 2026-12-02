@@ -15,24 +15,10 @@ import { PurchaseOrderController } from '../controllers/purchaseOrder.controller
 import { ExpenseController } from '../controllers/expense.controller';
 import { ReturnController } from '../controllers/return.controller';
 import { restaurantReport } from '../restaurant/reports';
-import { parts } from '../restaurant/domain';
 import { recommendedModules } from '../restaurant/capabilities';
 
-/** Local midnight resolved with the existing business-time helper, including DST. */
-export function businessRange(period: string, timezone: string, now = new Date()) {
-  const p = parts(now, timezone);
-  const target = new Date(p.date + 'T00:00:00Z');
-  target.setUTCDate(target.getUTCDate() - (period === 'week' ? 6 : period === 'month' ? 29 : 0));
-  let instant = target.getTime();
-  for (let n = 0; n < 4; n++) {
-    const local = parts(new Date(instant), timezone);
-    const represented = Date.parse(local.date + 'T00:00:00Z') + local.minute * 60000;
-    const delta = target.getTime() - represented;
-    instant += delta;
-    if (!delta) break;
-  }
-  return { startDate: new Date(instant), endDate: now, exact: true };
-}
+export { businessRange } from '@utils/businessTime';
+import { businessRange } from '@utils/businessTime';
 interface Scope { shopId: string; timezone: string; }
 interface Field { json: Record<string, unknown>; schema: Joi.Schema; }
 const text = (description: string, required = false): Field => ({ json: { type: 'string', description, maxLength: 120 }, schema: required ? Joi.string().max(120).required() : Joi.string().max(120).allow('') });

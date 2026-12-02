@@ -77,6 +77,7 @@ export class ReportController {
       const report = await ReportService.getSalesReport(req.user.shopId, {
         startDate: new Date(value.startDate),
         endDate: new Date(value.endDate),
+        exact: true,
       });
       ApiResponse.success(res, report);
     } catch (error: any) {
@@ -102,7 +103,7 @@ export class ReportController {
         startDate.setDate(startDate.getDate() - 30);
       }
 
-      const report = await ReportService.getProductReport(req.user.shopId, { startDate, endDate });
+      const report = await ReportService.getProductReport(req.user.shopId, { startDate, endDate, exact: true });
       ApiResponse.success(res, report);
     } catch (error: any) {
       ApiResponse.serverError(res, error.message, error);
@@ -128,7 +129,7 @@ export class ReportController {
         startDate.setHours(0, 0, 0, 0);
       }
 
-      const report = await ReportService.getStaffReport(req.user.shopId, { startDate, endDate });
+      const report = await ReportService.getStaffReport(req.user.shopId, { startDate, endDate, exact: true });
       ApiResponse.success(res, report);
     } catch (error: any) {
       ApiResponse.serverError(res, error.message, error);
