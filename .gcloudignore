@@ -5,3 +5,6 @@ dist
 .env.*
 *.log
 coverage
+
+photo-worker/__pycache__
+photo-worker/.venv

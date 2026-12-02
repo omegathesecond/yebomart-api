@@ -1,9 +1,11 @@
 import { prisma } from '@config/prisma';
 import { Prisma, StockLogType } from '@prisma/client';
 import { paginate, paginationMeta } from '@utils/pagination';
+import { deviceMutation } from './device-mutation.service';
 import { ShopService } from './shop.service';
 
 interface AdjustStockInput {
+  localId?: string;
   shopId: string;
   productId: string;
   userId?: string;
@@ -14,6 +16,7 @@ interface AdjustStockInput {
 }
 
 interface ReceiveStockInput {
+  localId?: string;
   shopId: string;
   userId?: string;
   items: {
@@ -40,7 +43,9 @@ export class StockService {
    * Adjust stock for a single product
    */
   static async adjust(input: AdjustStockInput) {
-    const result = await prisma.$transaction(async (tx) => {
+    let wrote=false;
+    const result = await deviceMutation({ shopId: input.shopId, localId: input.localId, kind: 'STOCK_ADJUST', actorId: input.userId || input.shopId }, input, async (tx) => {
+      wrote=true;
       await tx.$queryRaw`
         SELECT id FROM "Product"
         WHERE id = ${input.productId} AND "shopId" = ${input.shopId}
@@ -76,7 +81,7 @@ export class StockService {
     });
 
     // Increment usage
-    await ShopService.incrementUsage(input.shopId, 'stockMove');
+    if(wrote)await Promise.resolve(ShopService.incrementUsage(input.shopId, 'stockMove')).catch(error => console.error('Stock usage telemetry failed', error instanceof Error ? error.message : 'Unknown error'));
 
     return result;
   }
@@ -90,7 +95,9 @@ export class StockService {
       throw new Error('Duplicate products in stock receive');
     }
 
-    const result = await prisma.$transaction(async (tx) => {
+    let wrote=false;
+    const result = await deviceMutation({ shopId: input.shopId, localId: input.localId, kind: 'STOCK_RECEIVE', actorId: input.userId || input.shopId }, input, async (tx) => {
+      wrote=true;
       // Acquire every row in a stable order before applying the batch. Read only
       // after locking so quantities and cost-change notes share the same snapshot.
       if (productIds.length > 0) await tx.$queryRaw`
@@ -155,8 +162,8 @@ export class StockService {
     });
 
     // Increment usage for each item
-    for (let i = 0; i < input.items.length; i++) {
-      await ShopService.incrementUsage(input.shopId, 'stockMove');
+    for (let i = 0; wrote && i < input.items.length; i++) {
+      if(wrote)await Promise.resolve(ShopService.incrementUsage(input.shopId, 'stockMove')).catch(error => console.error('Stock usage telemetry failed', error instanceof Error ? error.message : 'Unknown error'));
     }
 
     return result;

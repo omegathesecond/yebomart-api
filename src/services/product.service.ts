@@ -1,5 +1,7 @@
 import { prisma } from "@config/prisma";
 import { Prisma } from "@prisma/client";
+import { captureProductImage } from "./product-capture.service";
+import { deviceMutation } from "./device-mutation.service";
 import { paginate, paginationMeta } from "@utils/pagination";
 
 interface OptionalProductFields {
@@ -24,7 +26,9 @@ interface CreateProductInput extends OptionalProductFields {
   reorderAt?: number;
   unit?: string;
   imageUrl?: string;
+  captureId?: string | null;
   localId?: string;
+  actorId?: string;
 }
 
 interface UpdateProductInput extends OptionalProductFields {
@@ -38,6 +42,7 @@ interface UpdateProductInput extends OptionalProductFields {
   reorderAt?: number;
   unit?: string;
   imageUrl?: string;
+  captureId?: string | null;
   isActive?: boolean;
   trackStock?: boolean;
 }
@@ -66,9 +71,10 @@ export class ProductService {
     input: CreateProductInput,
     transaction?: Prisma.TransactionClient,
   ) {
-    // Check for duplicate barcode
+    const write = async (tx: Prisma.TransactionClient) => {
+    // Check inside the idempotent transaction so a lost response can replay.
     if (input.barcode) {
-      const existing = await prisma.product.findFirst({
+      const existing = await tx.product.findFirst({
         where: {
           shopId: input.shopId,
           barcode: input.barcode || null,
@@ -80,9 +86,10 @@ export class ProductService {
       }
     }
 
-    const write = async (tx: Prisma.TransactionClient) => {
+      const captureUrl = input.captureId ? await captureProductImage(tx, input.shopId, input.captureId, input.barcode) : null;
       const product = await tx.product.create({
         data: {
+          ...(input.localId ? { id: input.localId } : {}),
           shopId: input.shopId,
           barcode: input.barcode || null,
           sku: input.sku,
@@ -93,9 +100,10 @@ export class ProductService {
           sellPrice: input.sellPrice,
           trackStock: input.trackStock ?? true,
           quantity: input.quantity || 0,
-          reorderAt: input.reorderAt || 10,
+          reorderAt: input.reorderAt ?? 10,
           unit: input.unit || "each",
-          imageUrl: input.imageUrl,
+          imageUrl: captureUrl || input.imageUrl,
+          captureId: input.captureId,
           localId: input.localId,
           attributes:
             input.attributes === null ? Prisma.DbNull : input.attributes,
@@ -124,7 +132,7 @@ export class ProductService {
 
       return product;
     };
-    return transaction ? write(transaction) : prisma.$transaction(write);
+    return transaction ? write(transaction) : deviceMutation({ shopId: input.shopId, localId: input.localId, kind: "PRODUCT_CREATE", actorId: input.actorId || input.shopId }, input, write);
   }
 
   /**
@@ -226,10 +234,12 @@ export class ProductService {
     productId: string,
     shopId: string,
     data: UpdateProductInput,
+    transaction?: Prisma.TransactionClient,
   ) {
+    const database = transaction || prisma;
     rejectStockEdit(data);
     // Verify product belongs to shop
-    const existing = await prisma.product.findFirst({
+    const existing = await database.product.findFirst({
       where: { id: productId, shopId },
     });
 
@@ -239,7 +249,7 @@ export class ProductService {
 
     // Check for duplicate barcode
     if (data.barcode && data.barcode !== existing.barcode) {
-      const duplicate = await prisma.product.findFirst({
+      const duplicate = await database.product.findFirst({
         where: {
           shopId,
           barcode: data.barcode,
@@ -252,10 +262,12 @@ export class ProductService {
       }
     }
 
-    const product = await prisma.product.update({
+    const captureUrl = data.captureId ? await captureProductImage(database, shopId, data.captureId, data.barcode || existing.barcode || undefined) : null;
+    const product = await database.product.update({
       where: { id: productId },
       data: {
         ...data,
+        ...(captureUrl ? {imageUrl:captureUrl} : {}),
         attributes: data.attributes === null ? Prisma.DbNull : data.attributes,
         syncedAt: new Date(),
       },

@@ -1,3 +1,4 @@
+import Joi from 'joi';
 /**
  * Internal, machine-only routes. NOT for browsers/users — gated by a shared
  * secret (X-Internal-Secret) rather than the YeboID/staff auth middleware.
@@ -38,6 +39,8 @@ function internalSecretAuth(req: Request, res: Response, next: NextFunction): vo
 }
 
 router.use(internalSecretAuth);
+router.post('/captures/process',validateRequest(Joi.object({id:Joi.string().guid().required()})),async(req,res)=>{try{const {processCapture}=await import('@services/product-capture.service');ApiResponse.success(res,await processCapture(req.body.id));}catch{ApiResponse.error(res,'Product image processing failed; the capture is saved for retry.',502);}});
+router.post('/captures/run',async(_req,res)=>{try{const {runCaptureQueue}=await import('@services/product-capture.service');ApiResponse.success(res,await runCaptureQueue());}catch{ApiResponse.error(res,'Product image queue could not finish. Check the processing logs.',502);}});
 router.post('/restaurant/run', async (_req, res) => {
  try {
   const {queueReports,runDeliveries}=await import('../restaurant/reports');

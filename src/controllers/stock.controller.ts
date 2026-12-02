@@ -1,3 +1,4 @@
+import { DeviceConflict } from '@services/device-mutation.service';
 import { Response } from 'express';
 import Joi from 'joi';
 import { StockService } from '@services/stock.service';
@@ -5,6 +6,7 @@ import { ApiResponse } from '@utils/ApiResponse';
 import { AuthRequest } from '@middleware/auth.middleware';
 
 export const adjustStockSchema = Joi.object({
+  localId: Joi.string().guid().optional(),
   productId: Joi.string().required(),
   type: Joi.string().required().valid('ADJUSTMENT', 'DAMAGED', 'EXPIRED', 'TRANSFER', 'RETURN'),
   quantity: Joi.number().required().integer(), // Can be negative
@@ -13,6 +15,7 @@ export const adjustStockSchema = Joi.object({
 });
 
 export const receiveStockSchema = Joi.object({
+  localId: Joi.string().guid().optional(),
   items: Joi.array().items(
     Joi.object({
       productId: Joi.string().required(),
@@ -79,6 +82,7 @@ export class StockController {
 
       ApiResponse.success(res, result, 'Stock adjusted successfully');
     } catch (error: any) {
+      if (error instanceof DeviceConflict) { ApiResponse.conflict(res, error.message); return; }
       if (error.message.includes('not found')) {
         ApiResponse.notFound(res, error.message);
       } else if (error.message.includes('Cannot reduce')) {
@@ -107,6 +111,7 @@ export class StockController {
 
       ApiResponse.success(res, result, 'Stock received successfully');
     } catch (error: any) {
+      if (error instanceof DeviceConflict) { ApiResponse.conflict(res, error.message); return; }
       if (error.message.includes('not found')) {
         ApiResponse.notFound(res, error.message);
       } else {

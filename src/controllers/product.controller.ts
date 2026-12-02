@@ -1,3 +1,4 @@
+import { DeviceConflict } from '@services/device-mutation.service';
 import { Response } from 'express';
 import Joi from 'joi';
 import { ProductService } from '@services/product.service';
@@ -45,10 +46,12 @@ export const createProductSchema = Joi.object({
   reorderAt: Joi.number().optional().integer().min(0).default(10),
   unit: Joi.string().optional().valid('each', 'kg', 'litre', 'pack', 'box').default('each'),
   imageUrl: Joi.string().optional().uri(),
+  captureId: Joi.string().guid().optional(),
   localId: Joi.string().optional(), // For offline sync
 }).custom(validatePricingPairs);
 
 export const updateProductSchema = Joi.object({
+  captureId: Joi.string().guid().allow(null).optional(),
   ...optionalProductFields,
   barcode: Joi.string().optional().trim().allow(''),
   sku: Joi.string().optional().trim().allow(''),
@@ -119,10 +122,12 @@ export class ProductController {
       const product = await ProductService.create({
         ...req.body,
         shopId: req.user.shopId,
+        actorId:req.user.id,
       });
 
       ApiResponse.created(res, product, 'Product created successfully');
     } catch (error: any) {
+      if (error instanceof DeviceConflict) { ApiResponse.conflict(res, error.message); return; }
       if (error.message.includes('already exists')) {
         ApiResponse.conflict(res, error.message);
       } else {
