@@ -15,9 +15,8 @@ export function photoStorageOrigin() {
     throw new Error("Public photo storage is not configured.");
   return "https://storage.googleapis.com/" + bucket;
 }
-export async function storeProductImage(file: PhotoFile, shopId: string) {
-  const origin = photoStorageOrigin(),
-    extension = extensions[file.mimetype],
+export function validateProductPhoto(file: PhotoFile) {
+  const extension = extensions[file.mimetype],
     bytes = file.buffer;
   if (!extension || !bytes.length || bytes.length > 6 * 1024 * 1024)
     throw new Error("Choose one JPG, PNG or WebP photo smaller than 6 MB.");
@@ -31,6 +30,10 @@ export async function storeProductImage(file: PhotoFile, shopId: string) {
         : bytes.subarray(0, 4).toString() === "RIFF" &&
           bytes.subarray(8, 12).toString() === "WEBP";
   if (!valid) throw new Error("This file is not a supported photo.");
+  return extension;
+}
+export async function storeProductImage(file: PhotoFile, shopId: string) {
+  const origin = photoStorageOrigin(), extension = validateProductPhoto(file), bytes = file.buffer;
   if (!/^[a-zA-Z0-9_-]{1,100}$/.test(shopId))
     throw new Error("A verified business is required for photo uploads.");
   const key = "products/" + shopId + "/" + randomUUID() + "." + extension;
