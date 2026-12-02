@@ -5,10 +5,12 @@ import { round2 } from "@utils/tax";
 interface DateRange {
   startDate: Date;
   endDate: Date;
+  exact?: boolean;
 }
 
 export class ReportService {
   private static bounds(range: DateRange) {
+    if (range.exact) return { start: range.startDate, end: range.endDate };
     const start = new Date(
       range.startDate.getFullYear(),
       range.startDate.getMonth(),

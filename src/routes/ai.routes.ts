@@ -14,6 +14,7 @@ const router = Router();
 
 // All routes require authentication
 router.use(authMiddleware);
+router.get('/tools', AIController.tools);
 
 // AI endpoints — pay-as-you-go credits, no tier gates anymore. requireCreditBalance
 // GATES on the shop having enough credits (402 "INSUFFICIENT_CREDITS" + cost,
@@ -23,9 +24,8 @@ router.use(authMiddleware);
 // call it didn't get. The wallet has no refund endpoint, hence charge-on-success
 // rather than charge-then-refund.
 //
-// Both tiers serve gemini-2.0-flash. The split is interactive vs background,
-// NOT model tier: a question the shop typed costs 1 credit, a read it never
-// asked for costs 0.5. There is no Pro model behind a Pro price.
+// YeboMart executes its own shop-scoped tools; shared Yebo AI handles model turns.
+// Interactive questions cost 1 credit and requested insights cost 0.5.
 router.post(
   '/chat',
   requireCreditBalance(CREDIT_COSTS.AI_QUESTION, 'AI assistant: chat'),

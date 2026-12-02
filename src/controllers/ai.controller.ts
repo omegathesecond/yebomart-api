@@ -1,5 +1,6 @@
 import { Response } from 'express';
 import Joi from 'joi';
+import { availableYeboMartTools } from '@services/yebomart-ai.tools';
 import { AIService } from '@services/ai.service';
 import { ApiResponse } from '@utils/ApiResponse';
 import { AuthRequest } from '@middleware/auth.middleware';
@@ -13,7 +14,18 @@ export const voiceSchema = Joi.object({
   transcription: Joi.string().required().min(1).max(1000),
 });
 
+function publicAIError(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  return /^(Yebo AI |This YeboMart |Business analysis |Too many records |That record |That adjustment |The business records |Business was not found)/.test(message)
+    ? message : 'Your business analysis could not be completed. Please try again.';
+}
 export class AIController {
+  static async tools(req: AuthRequest, res: Response): Promise<void> {
+    if (!req.user) { ApiResponse.unauthorized(res); return; }
+    try { ApiResponse.success(res, { readOnly: true, tools: await availableYeboMartTools(req.user.shopId) }); }
+    catch (error) { ApiResponse.serverError(res, 'Could not load your business tools.', error); }
+  }
+
   /**
    * Chat with AI assistant
    */
@@ -37,7 +49,7 @@ export class AIController {
       if (error.message.includes('not configured')) {
         ApiResponse.badRequest(res, 'AI service is not available');
       } else {
-        ApiResponse.serverError(res, error.message, error);
+        ApiResponse.serverError(res, publicAIError(error), error);
       }
     }
   }
@@ -58,7 +70,7 @@ export class AIController {
       await settlePendingCharge(req);
       ApiResponse.success(res, result);
     } catch (error: any) {
-      ApiResponse.serverError(res, error.message, error);
+      ApiResponse.serverError(res, publicAIError(error), error);
     }
   }
 
@@ -82,7 +94,7 @@ export class AIController {
       await settlePendingCharge(req);
       ApiResponse.success(res, insights);
     } catch (error: any) {
-      ApiResponse.serverError(res, error.message, error);
+      ApiResponse.serverError(res, publicAIError(error), error);
     }
   }
 
@@ -100,7 +112,7 @@ export class AIController {
       await settlePendingCharge(req);
       ApiResponse.success(res, analysis);
     } catch (error: any) {
-      ApiResponse.serverError(res, error.message, error);
+      ApiResponse.serverError(res, publicAIError(error), error);
     }
   }
 
@@ -118,7 +130,7 @@ export class AIController {
       await settlePendingCharge(req);
       ApiResponse.success(res, summary);
     } catch (error: any) {
-      ApiResponse.serverError(res, error.message, error);
+      ApiResponse.serverError(res, publicAIError(error), error);
     }
   }
 }

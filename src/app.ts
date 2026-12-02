@@ -47,7 +47,7 @@ app.use(
       }
     },
     credentials: true,
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Order-Token'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Order-Token', 'X-Shop-Id'],
     exposedHeaders: ['X-Total-Count'],
   })
 );

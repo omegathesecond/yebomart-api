@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import Joi from 'joi';
+import { COUNTRY_METADATA } from '@config/countries';
 import { AuthService } from '@services/auth.service';
 import { ApiResponse } from '@utils/ApiResponse';
 import { AuthRequest } from '@middleware/auth.middleware';
@@ -13,6 +14,8 @@ export const yeboidExchangeSchema = Joi.object({
   shopName: Joi.string().optional(),       // optional override for first signup
   businessType: Joi.string().optional(),
   assistantName: Joi.string().optional(),
+  countryCode: Joi.string().valid(...Object.keys(COUNTRY_METADATA)).optional(),
+  phoneCountryCode: Joi.string().length(2).uppercase().optional(),
 });
 
 // Staff PIN login (cashier/manager logging into a shop's device).
@@ -42,7 +45,7 @@ export class AuthController {
    */
   static async yeboidExchange(req: Request, res: Response): Promise<void> {
     try {
-      const { accessToken, shopName, businessType, assistantName } = req.body;
+      const { accessToken, shopName, businessType, assistantName, countryCode, phoneCountryCode } = req.body;
 
       let yeboidUserId: string;
       try {
@@ -57,6 +60,8 @@ export class AuthController {
         shopName,
         businessType,
         assistantName,
+        countryCode,
+        phoneCountryCode,
       });
 
       ApiResponse.success(

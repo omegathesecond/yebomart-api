@@ -11,6 +11,7 @@ vi.mock('@yebo/mcp-server', () => ({
 }));
 
 import bcrypt from 'bcrypt';
+import { YeboIDClient } from '../services/yeboid.client';
 import { AuthController } from './auth.controller';
 import { resetDb, seedShop, seedUser, table } from '../test/prismaFake';
 
@@ -41,6 +42,16 @@ beforeEach(() => {
 });
 
 describe('AuthController.yeboidExchange', () => {
+  it('honors the business country selected at signup independently of the owner phone', async () => {
+    verifyMock.mockResolvedValueOnce({ userId: 'new-qa-owner' });
+    const profile = vi.spyOn(YeboIDClient, 'getUserInfo').mockResolvedValueOnce({ sub: 'new-qa-owner', name: 'Owner', phone_number: '+26878422613' });
+    const res = mockRes();
+    await AuthController.yeboidExchange({ body: { accessToken: 'qa-token', shopName: 'Kenyan business', countryCode: 'KE' } } as any, res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body.data.shop).toMatchObject({ countryCode: 'KE', currency: 'KES', timezone: 'Africa/Nairobi' });
+    profile.mockRestore();
+  });
+
   it('issues a session for a known/linked YeboID user (existing shop, no signup)', async () => {
     const shop = seedShop({ ownerYeboidSub: 'yeboid_owner_1', name: "Owner's Shop" });
     verifyMock.mockResolvedValueOnce({ userId: 'yeboid_owner_1' });
