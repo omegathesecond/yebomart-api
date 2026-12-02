@@ -1,0 +1,19 @@
+# Explicit production release; cloudbuild.photo-worker.yaml remains build-only.
+# Deploying an image preserves the service's existing environment and secrets.
+steps:
+  - name: gcr.io/cloud-builders/gcloud
+    args:
+      - run
+      - deploy
+      - yebomart-photo-worker-prod
+      - --image=gcr.io/$PROJECT_ID/yebomart-photo-worker:$COMMIT_SHA
+      - --region=europe-west1
+      - --platform=managed
+      - --cpu=2
+      - --memory=2Gi
+      - --concurrency=1
+      - --min-instances=0
+      - --max-instances=3
+      - --timeout=120
+options:
+  logging: CLOUD_LOGGING_ONLY
