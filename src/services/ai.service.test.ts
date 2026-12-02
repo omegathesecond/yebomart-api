@@ -6,24 +6,24 @@
  * "offline" insights dressed up as a real AI result (which would also let the
  * route bill the shop for an AI call that never ran).
  *
- * GEMINI_API_KEY is captured at module-load time, so we re-import the service
+ * YEBOAI_API_KEY is captured at module-load time, so we re-import the service
  * with the key removed (vi.resetModules) to exercise the unconfigured guard
  * deterministically, independent of the ambient shell.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
-const savedKey = process.env.GEMINI_API_KEY;
+const savedKey = process.env.YEBOAI_API_KEY;
 
 afterEach(() => {
-  if (savedKey === undefined) delete process.env.GEMINI_API_KEY;
-  else process.env.GEMINI_API_KEY = savedKey;
+  if (savedKey === undefined) delete process.env.YEBOAI_API_KEY;
+  else process.env.YEBOAI_API_KEY = savedKey;
   vi.resetModules();
 });
 
 describe('AIService.generateInsights — no canned data when AI is unconfigured', () => {
   it('throws "AI service not configured" instead of returning offline insights', async () => {
     vi.resetModules();
-    delete process.env.GEMINI_API_KEY;
+    delete process.env.YEBOAI_API_KEY;
 
     const { AIService } = await import('./ai.service');
 
