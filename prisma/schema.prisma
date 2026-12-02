@@ -151,6 +151,26 @@ enum UserRole {
 
 // ==================== PRODUCTS & INVENTORY ====================
 
+// Shared, admin-curated identity data. Shop prices, stock and suppliers never
+// enter this table. GTINs are padded to 14 digits for equivalent UPC/EAN lookup.
+model BarcodeProduct {
+  gtin          String   @id
+  barcode       String
+  name          String
+  brand         String   @default("")
+  packLabel     String   @default("")
+  category      String   @default("")
+  imageUrl      String   @default("")
+  markets       String[] @default([])
+  source        String
+  sourceUrl     String   @default("")
+  updatedBy     String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([name])
+}
+
 model Product {
   id          String  @id @default(cuid())
   shopId      String

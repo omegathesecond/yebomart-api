@@ -36,6 +36,7 @@ type ModelName =
   | 'expense'
   | 'user'
   | 'admin'
+  | 'barcodeProduct'
   | 'supplier'
   | 'purchaseOrder'
   | 'pOItem'
@@ -62,6 +63,7 @@ const UNIQUE_KEYS: Record<ModelName, string[][]> = {
   expense: [],
   user: [['shopId', 'phone']],
   admin: [['email']],
+  barcodeProduct: [['gtin']],
   supplier: [['shopId', 'phone']],
   purchaseOrder: [],
   pOItem: [],
@@ -171,6 +173,7 @@ class FakeDb {
     expense: [],
     user: [],
     admin: [],
+    barcodeProduct: [],
     supplier: [],
     purchaseOrder: [],
     pOItem: [],
@@ -518,6 +521,7 @@ export const prismaFake: any = {
   expense: model('expense'),
   user: model('user'),
   admin: model('admin'),
+  barcodeProduct: model('barcodeProduct'),
   supplier: model('supplier'),
   purchaseOrder: model('purchaseOrder'),
   pOItem: model('pOItem'),
