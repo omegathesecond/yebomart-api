@@ -1,0 +1,35 @@
+import { randomUUID } from 'crypto';
+import express from 'express';
+import type { Server } from 'http';
+import { beforeAll, afterAll, it, expect, vi } from 'vitest';
+import { prisma } from '../src/config/prisma';
+import router from '../src/routes/ai.routes';
+import { JWTUtil } from '../src/utils/jwt';
+import { AIService } from '../src/services/ai.service';
+import { BillingService } from '../src/services/billing.service';
+import { checkAllowance } from '../src/services/entitlement.service';
+let server: Server, base: string, shopId: string, token: string;
+beforeAll(async () => {
+  const shop = await prisma.shop.create({ data: { name: 'Local allowance QA', ownerName: 'QA', ownerPhone: randomUUID(), ownerYeboidSub: randomUUID(), businessType: 'general' } });shopId=shop.id;
+  const user=await prisma.user.create({data:{shopId,name:'QA manager',phone:randomUUID(),pin:'local-test-only',role:'MANAGER'}});
+  token=JWTUtil.generateAccessToken({id:user.id,shopId,role:'MANAGER',type:'user'});
+  const app=express();app.use(express.json());app.use('/api/ai',router);
+  server=await new Promise<Server>(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
+  base='http://127.0.0.1:'+(server.address() as {port:number}).port;
+});
+afterAll(async()=>{vi.restoreAllMocks();server?.closeAllConnections();if(server)await new Promise<void>(r=>server.close(()=>r()));if(shopId)await prisma.shop.delete({where:{id:shopId}});await prisma.$disconnect();});
+const ask=()=>fetch(base+'/api/ai/chat',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({message:'What should I restock?'})});
+it('uses the existing 20-question plan before credits, consumes only success, and gates overage',async()=>{
+ const balance=vi.spyOn(BillingService,'getShopBalance').mockResolvedValue({available:0,currency:'SZL'});
+ const charge=vi.spyOn(BillingService,'chargeShopCredits').mockResolvedValue({} as any);
+ const ai=vi.spyOn(AIService,'chat').mockResolvedValue({message:'Read your stock records.',assistantName:'Yebo',toolsUsed:['yebomart.low_stock'],reviewActions:[]} as any);
+ expect((await ask()).status).toBe(200);
+ expect((await checkAllowance(shopId,'AI_QUESTION')).used).toBe(1);
+ expect(balance).not.toHaveBeenCalled();expect(charge).not.toHaveBeenCalled();
+ ai.mockRejectedValueOnce(new Error('Yebo AI unavailable'));
+ expect((await ask()).status).toBe(500);
+ expect((await checkAllowance(shopId,'AI_QUESTION')).used).toBe(1);
+ await prisma.usageCounter.updateMany({where:{shopId,action:'AI_QUESTION'},data:{used:20}});
+ expect((await ask()).status).toBe(402);
+ expect(ai).toHaveBeenCalledTimes(2);expect(balance).toHaveBeenCalledOnce();expect(charge).not.toHaveBeenCalled();
+});

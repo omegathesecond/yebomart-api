@@ -1,3 +1,4 @@
+import { businessRange } from '@utils/businessTime';
 import { prisma } from "@config/prisma";
 import { account, totals, Movement } from "./report-accounting";
 import { round2 } from "@utils/tax";
@@ -186,14 +187,12 @@ export class ReportService {
   }
 
   static async getDailyReport(shopId: string, date = new Date()) {
-    const report = await this.getSalesReport(shopId, {
-      startDate: date,
-      endDate: date,
-    });
-    const staff = await this.getStaffReport(shopId, {
-      startDate: date,
-      endDate: date,
-    });
+    const shop = await prisma.shop.findUnique({ where: { id: shopId }, select: { timezone: true } });
+    if (!shop) throw new Error('Business not found');
+    const range = businessRange('today', shop.timezone, date);
+    range.endDate = businessRange('today', shop.timezone, new Date(range.startDate.getTime() + 36 * 3600000)).startDate;
+    const report = await this.getSalesReport(shopId, range);
+    const staff = await this.getStaffReport(shopId, range);
     return {
       ...report,
       date: report.range.startDate,

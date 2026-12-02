@@ -81,3 +81,17 @@ it('enforces disabled workspace modules again at tool execution', async () => {
   expect((await availableYeboMartTools(otherShopId)).some(t => t.name === 'yebomart.sales_report')).toBe(false);
   await expect(executeYeboMartTool(otherShopId, 'Africa/Mbabane', 'yebomart.low_stock', {})).rejects.toThrow(/not available/);
 });
+
+it('keeps browser Today reports inside the exact business-local boundaries', async () => {
+  const { ReportController } = await import('../src/controllers/report.controller');
+  const { businessRange } = await import('../src/utils/businessTime');
+  const bounds = businessRange('today', 'Africa/Mbabane');
+  const older = await prisma.sale.create({ data: { shopId, receiptNumber: 'QA-OLDER-' + randomUUID(), subtotal: 100, totalAmount: 100, paymentMethod: 'CASH', amountPaid: 100, status: 'COMPLETED', createdAt: new Date(bounds.startDate.getTime() - 3600000) } });
+  let body: any;
+  const res: any = { status() { return this; }, json(v: any) { body = v; return this; } };
+  await ReportController.getSalesReport({ user: { shopId }, query: { startDate: bounds.startDate.toISOString(), endDate: bounds.endDate.toISOString() } } as any, res);
+  expect(body.success).toBe(true);
+  expect(body.data.summary.grossSales).toBe(30);
+  expect(body.data.summary.totalTransactions).toBe(1);
+  await prisma.sale.delete({ where: { id: older.id } });
+});
