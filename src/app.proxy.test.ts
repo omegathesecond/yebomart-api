@@ -43,6 +43,21 @@ async function start(cloudRun: boolean) {
 }
 
 describe('Cloud Run client identity and API rate limiting', () => {
+  it('allows the scoped till header on browser checkout and offline replay', async () => {
+    await start(true);
+    const { port } = server!.address() as { port: number };
+    const response = await fetch(`http://127.0.0.1:${port}/api/sales`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://app.yebomart.com',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'authorization,content-type,x-shop-id',
+      },
+    });
+    expect(response.status).toBe(204);
+    expect(response.headers.get('access-control-allow-headers')?.toLowerCase()).toContain('x-shop-id');
+    expect(response.headers.get('access-control-allow-origin')).toBe('https://app.yebomart.com');
+  });
   it('isolates clients and ignores forged prefixes instead of sharing the proxy bucket', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const request = await start(true);
