@@ -200,6 +200,7 @@ model Product {
 
   // Image
   imageUrl String?
+  captureId String?
 
   // Relationships
   shop      Shop              @relation(fields: [shopId], references: [id], onDelete: Cascade)
@@ -217,6 +218,46 @@ model Product {
   @@unique([shopId, barcode])
   @@index([shopId, name])
   @@index([shopId, category])
+}
+
+// Stable device operations survive lost responses and concurrent retries.
+model DeviceMutation {
+  id        String   @id @default(cuid())
+  shopId    String
+  localId   String
+  kind      String
+  actorId   String
+  requestHash String
+  result    Json?
+  createdAt DateTime @default(now())
+  @@unique([shopId, localId])
+  @@index([shopId, createdAt])
+}
+
+// Capture identity before stock/prices. Originals and unapproved cutouts are private.
+model ProductCapture {
+  id            String   @id
+  shopId        String
+  actorId       String
+  shared        Boolean  @default(false)
+  barcode       String?
+  gtin          String?
+  imageKey      String
+  imageHash     String
+  processedKey  String?
+  status        String   @default("UPLOADING")
+  draft         Json?
+  error         String?
+  attempts      Int      @default(0)
+  leaseUntil    DateTime?
+  nextAttemptAt DateTime @default(now())
+  approvedAt    DateTime?
+  approvedBy    String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  @@index([shopId, createdAt])
+  @@index([status, nextAttemptAt])
+  @@index([shared, approvedAt])
 }
 
 // ==================== SALES & TRANSACTIONS ====================

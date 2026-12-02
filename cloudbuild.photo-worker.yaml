@@ -1,0 +1,6 @@
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ['build','-t','gcr.io/$PROJECT_ID/yebomart-photo-worker:$COMMIT_SHA','photo-worker']
+images: ['gcr.io/$PROJECT_ID/yebomart-photo-worker:$COMMIT_SHA']
+options:
+  logging: CLOUD_LOGGING_ONLY

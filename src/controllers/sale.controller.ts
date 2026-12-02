@@ -1,3 +1,4 @@
+import { prisma } from '@config/prisma';
 import { Response } from 'express';
 import Joi from 'joi';
 import { SaleService, SaleDiscountError, SaleDiscountPermissionError } from '@services/sale.service';
@@ -160,7 +161,8 @@ export class SaleController {
         userId: req.user.type === 'user' ? req.user.id : undefined,
       });
 
-      ApiResponse.created(res, sale, 'Sale completed successfully');
+      const stockUpdates = await prisma.product.findMany({where:{shopId:req.user.shopId,id:{in:sale.items.map(item=>item.productId)}}});
+      ApiResponse.created(res, {...sale,stockUpdates}, 'Sale completed successfully');
     } catch (error: any) {
       if (error instanceof SaleDiscountPermissionError) {
         ApiResponse.forbidden(res, error.message);

@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import authRoutes from '@routes/auth.routes';
+import offlineRoutes from '@routes/offline.routes';
+import { captureRoutes, adminCaptureRoutes } from '@routes/product-capture.routes';
 import { catalogueRoutes, adminCatalogueRoutes } from '@routes/catalogue.routes';
 import shopRoutes from '@routes/shop.routes';
 import productRoutes from '@routes/product.routes';
@@ -23,6 +25,9 @@ import webhookRoutes from '@routes/webhooks.routes';
 
 import {workspaceRoutes,restaurantRoutes,publicRestaurantRoutes,publicOrderRoutes} from '../restaurant/routes';
 const router = Router();
+router.use('/offline', offlineRoutes);
+router.use('/captures',captureRoutes);
+router.use('/admin/captures',adminCaptureRoutes);
 router.use('/catalogue', catalogueRoutes);
 router.use('/admin/catalogue', adminCatalogueRoutes);
 router.use('/workspace',workspaceRoutes);
