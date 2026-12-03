@@ -1,6 +1,13 @@
 steps:
   - name: gcr.io/cloud-builders/docker
     args: ['build','-t','gcr.io/$PROJECT_ID/yebomart-photo-worker:$COMMIT_SHA','photo-worker']
+  - name: gcr.io/cloud-builders/docker
+    args: ['push','gcr.io/$PROJECT_ID/yebomart-photo-worker:$COMMIT_SHA']
+  # Update the existing service in place: keep its identity, resources,
+  # environment and secret bindings, and persist scale-to-zero at both levels.
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    entrypoint: gcloud
+    args: ['run','services','update','yebomart-photo-worker-prod','--project=$PROJECT_ID','--region=europe-west1','--image=gcr.io/$PROJECT_ID/yebomart-photo-worker:$COMMIT_SHA','--min=0','--min-instances=0']
 images: ['gcr.io/$PROJECT_ID/yebomart-photo-worker:$COMMIT_SHA']
 options:
   logging: CLOUD_LOGGING_ONLY
