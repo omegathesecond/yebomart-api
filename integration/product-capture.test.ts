@@ -1,7 +1,7 @@
 import {randomUUID} from 'crypto';
 import {beforeAll,afterAll,expect,it,vi} from 'vitest';
 const transport=vi.hoisted(()=>({upload:vi.fn(async()=>undefined),download:vi.fn(async()=>[Buffer.from('original')]),worker:vi.fn(async()=>({data:{key:'cutout'}})),ai:vi.fn()}));
-vi.mock('@google-cloud/storage',()=>({Storage:class{bucket(){return {file:()=>({save:transport.upload,download:transport.download})};}}}));
+vi.mock('@google-cloud/storage',()=>({Storage:class{bucket(){return {file:()=>({save:transport.upload,copy:transport.upload,download:transport.download})};}}}));
 vi.mock('google-auth-library',()=>({GoogleAuth:class{async getIdTokenClient(){return {request:transport.worker};}}}));
 vi.mock('../src/services/yeboai.client',()=>({yeboAI:transport.ai}));
 import {prisma} from '../src/config/prisma';
@@ -22,6 +22,21 @@ it('a processing lease prevents simultaneous duplicate image jobs',async()=>{
  const before=transport.worker.mock.calls.length;const first=processCapture(a.id);await began;
  try{await expect(processCapture(a.id)).rejects.toThrow('next attempt');}finally{release();}
  await first;expect(transport.worker.mock.calls.length-before).toBe(1);expect((await ownCapture(a.id,shopId)).status).toBe('READY');
+});
+
+it('fences an expired attempt and gives each worker a distinct output key',async()=>{
+ const a=await reserve();await prisma.productCapture.update({where:{id:a.id},data:{status:'QUEUED'}});
+ transport.ai.mockResolvedValue({draft:{name:'QA',brand:'',packLabel:'',barcode:'',category:'',evidence:'QA',warnings:[]}});
+ let release!:()=>void,started!:()=>void;const began=new Promise<void>(resolve=>{started=resolve;});
+ transport.worker.mockImplementationOnce(async()=>{started();await new Promise<void>(resolve=>{release=resolve;});return {data:{key:'old'}};});
+ const before=transport.worker.mock.calls.length;const first=processCapture(a.id);await began;
+ await prisma.productCapture.update({where:{id:a.id},data:{leaseUntil:new Date(Date.now()-1000)}});
+ await runCaptureQueue();const newer=await ownCapture(a.id,shopId);
+ release();await expect(first).rejects.toThrow('original is saved');
+ const final=await ownCapture(a.id,shopId);expect(final.status).toBe('READY');expect(final.processedKey).toBe(newer.processedKey);
+ const calls=transport.worker.mock.calls.slice(before) as any[];
+ expect(calls[0][0].timeout).toBe(180000);expect(calls[0][0].data.output_key).not.toBe(calls[1][0].data.output_key);
+ expect(final.processedKey).toBe(calls[1][0].data.output_key);
 });
 
 it('scheduler recovery retries an expired lease and leaves an active worker alone',async()=>{
