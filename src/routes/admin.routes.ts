@@ -6,7 +6,7 @@ import {
   adminChangePasswordSchema,
 } from '@controllers/admin.controller';
 import { validateRequest } from '@middleware/validation.middleware';
-import { authenticateAdmin, requireSuperAdmin } from '@middleware/auth.middleware';
+import { authenticateAdmin, requireSuperAdmin, requireAdminRole } from '@middleware/auth.middleware';
 
 const router = Router();
 
@@ -14,12 +14,14 @@ const router = Router();
 router.post('/login', validateRequest(adminLoginSchema), AdminController.login);
 
 // Protected routes (require admin auth)
-router.use(authenticateAdmin);
+router.use(authenticateAdmin, requireAdminRole('SUPER_ADMIN','ADMIN','SUPPORT','CATALOGUE_COLLECTOR'));
 
 // Authenticated admin's own account (Settings page)
 router.get('/profile', AdminController.getProfile);
 router.patch('/profile', validateRequest(adminUpdateProfileSchema), AdminController.updateProfile);
 router.post('/change-password', validateRequest(adminChangePasswordSchema), AdminController.changePassword);
+
+router.use(requireAdminRole('SUPER_ADMIN','ADMIN','SUPPORT'));
 
 router.get('/dashboard', AdminController.getDashboard);
 router.get('/shops', AdminController.getShops);

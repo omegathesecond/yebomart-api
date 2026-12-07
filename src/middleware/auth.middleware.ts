@@ -223,7 +223,7 @@ export const requireAdminRole = (...roles: AdminRole[]) => {
       next();
     } catch (error) {
       console.error('Admin role check error:', error);
-      ApiResponse.error(res, 'Authorization check failed');
+      ApiResponse.serverError(res, 'Authorization check failed');
     }
   };
 };

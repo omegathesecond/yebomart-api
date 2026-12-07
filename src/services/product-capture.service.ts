@@ -4,7 +4,7 @@ import { GoogleAuth } from 'google-auth-library';
 import Joi from 'joi';
 import { prisma } from '@config/prisma';
 import { validateProductPhoto, storeProductImage, PhotoFile } from './image-storage.service';
-import { yeboAI } from './yeboai.client';
+import { readProductPhoto, mergeProductPhotos } from './product-photo.service';
 import { normalizeGtin, barcodeProductSchema } from './barcode-catalogue.service';
 
 export class CaptureError extends Error { constructor(message:string,public status=400){super(message);} }
@@ -12,7 +12,7 @@ const storage = new Storage({ retryOptions:{totalTimeout:20,maxRetries:1} });
 function bucket() { const name=process.env.CAPTURE_PHOTO_BUCKET;if(!name)throw new Error('Private capture storage is not configured');return storage.bucket(name); }
 function origin(){const value=process.env.YEBOMART_PUBLIC_API_URL;if(!value)throw new Error('Product photo URLs are not configured');return value.replace(/\/$/,'');}
 const imageUrl=(id:string,original=false)=>origin()+'/api/captures/'+id+'/image'+(original?'?original=true':'');
-export function captureView(c:any){return {id:c.id,barcode:c.barcode,shared:c.shared,status:c.status,draft:c.draft,error:c.error,approvedAt:c.approvedAt,createdAt:c.createdAt,updatedAt:c.updatedAt,imageUrl:c.processedKey?imageUrl(c.id):null,originalUrl:imageUrl(c.id,true)};}
+export function captureView(c:any){return {teamMemberId:c.teamMemberId,hasBarcodePhoto:!!c.barcodeImageKey,submittedAt:c.submittedAt,reviewNote:c.reviewNote,id:c.id,barcode:c.barcode,shared:c.shared,status:c.status,draft:c.draft,error:c.error,approvedAt:c.approvedAt,createdAt:c.createdAt,updatedAt:c.updatedAt,imageUrl:c.processedKey?imageUrl(c.id):null,originalUrl:imageUrl(c.id,true)};}
 export async function ownCapture(id:string,shopId:string){const c=await prisma.productCapture.findFirst({where:{id,shopId}});if(!c)throw new CaptureError('Capture not found',404);return c;}
 export async function reserveCapture(input:{id:string;shopId:string;actorId:string;shared:boolean;imageHash:string;mimeType:string}) {
   const ext=({'image/jpeg':'jpg','image/png':'png','image/webp':'webp'} as Record<string,string>)[input.mimeType];
@@ -41,8 +41,7 @@ export async function createCapture(input:{id:string;shopId:string;actorId:strin
     catch(e:any){if(e.code!=='P2002')throw e;record=await prisma.productCapture.findUniqueOrThrow({where:{id:input.id}});if(record.shopId!==input.shopId || record.imageHash!==imageHash || record.shared!==input.shared)throw new CaptureError('Capture ID conflict. Keep the original capture and retry.',409);}
   }
   if(record.status==='UPLOADING'){
-    try{await bucket().file(imageKey).save(input.file.buffer,{resumable:false,validation:'crc32c',metadata:{contentType:input.file.mimetype,metadata:{sha256:imageHash}},preconditionOpts:{ifGenerationMatch:0}});}
-    catch(error:any){if(Number(error.code)!==412)throw error;const [metadata]=await bucket().file(imageKey).getMetadata();if(metadata.metadata?.sha256!==imageHash)throw new CaptureError('Stored photo does not match this capture. Retry with a new capture.',409);}
+    await saveCapturePhoto(imageKey,input.file,imageHash);
     record=await prisma.productCapture.update({where:{id:record.id},data:{status:'QUEUED',error:null}});
   }
   return captureView(record);
@@ -55,21 +54,26 @@ export async function setCaptureBarcode(id:string,shopId:string,barcode:string){
   if(c.barcode && c.barcode!==barcode)throw new CaptureError('This photo is already paired with a different barcode. Take a new photo for another product.',409);
   return captureView(await prisma.productCapture.update({where:{id},data:{barcode,gtin}}));
 }
-const draftSchema=Joi.object({name:Joi.string().max(200).allow('').required(),brand:Joi.string().max(120).allow('').required(),packLabel:Joi.string().max(120).allow('').required(),barcode:Joi.string().max(14).allow('').required(),category:Joi.string().max(100).allow('').required(),evidence:Joi.string().max(1000).required(),warnings:Joi.array().items(Joi.string().max(500)).max(10).required()}).unknown(false);
 export async function processCapture(id:string){
   const now=new Date();
   const claimed=await prisma.productCapture.updateMany({where:{id,status:{in:['QUEUED','FAILED']},nextAttemptAt:{lte:now},attempts:{lt:5}},data:{status:'PROCESSING',leaseUntil:new Date(Date.now()+150000),attempts:{increment:1},error:null}});
   if(!claimed.count){const c=await prisma.productCapture.findUnique({where:{id}});if(!c || c.status==='READY' || c.approvedAt)return {done:true};throw new CaptureError('Photo processing is waiting for its next attempt.',503);}
   const c=await prisma.productCapture.findUniqueOrThrow({where:{id}});
-  const outputKey=`captures/${c.shopId}/${c.id}/cutout.png`;
+  const outputKey=`captures/${c.shopId||'team_'+c.teamMemberId}/${c.id}/cutout.png`;
   try{
     const [original]=await bucket().file(c.imageKey).download();
     const [image,label]=await Promise.allSettled([
       (async()=>{if(!c.processedKey){const url=process.env.PHOTO_WORKER_URL;if(!url)throw new Error('Photo worker is not configured');const client=await new GoogleAuth().getIdTokenClient(url);await client.request({url:url.replace(/\/$/,'')+'/cutout',method:'POST',data:{input_key:c.imageKey,output_key:outputKey},timeout:90000});}
         await prisma.productCapture.update({where:{id},data:{processedKey:outputKey}});
-        await prisma.product.updateMany({where:{shopId:c.shopId,captureId:c.id},data:{imageUrl:imageUrl(c.id)}});
+        if(c.shopId)await prisma.product.updateMany({where:{shopId:c.shopId,captureId:c.id},data:{imageUrl:imageUrl(c.id)}});
       })(),
-      (async()=>{if(c.draft)return c.draft;const result=await yeboAI('yebomart/product-photo',{image:original.toString('base64'),mime_type:c.imageKey.endsWith('.png')?'image/png':c.imageKey.endsWith('.webp')?'image/webp':'image/jpeg'});const checked=draftSchema.validate(result.draft,{convert:false});if(checked.error)throw new Error('The product label was unreadable');return checked.value;})(),
+      (async()=>{if(c.draft)return c.draft;
+        const front={buffer:original,mimetype:photoMime(c.imageKey)};
+        if(!c.barcodeImageKey)return readProductPhoto(front);
+        const [barcodeBytes]=await bucket().file(c.barcodeImageKey).download();
+        const [a,b]=await Promise.all([readProductPhoto(front),readProductPhoto({buffer:barcodeBytes,mimetype:photoMime(c.barcodeImageKey)})]);
+        return mergeProductPhotos(a,b);
+      })(),
     ]);
     if(label.status==='fulfilled')await prisma.productCapture.update({where:{id},data:{draft:label.value}});
     if(image.status==='rejected'||label.status==='rejected')throw new Error(image.status==='rejected'?'Product cutout failed':'Product label reading failed');
@@ -93,6 +97,7 @@ export async function readCaptureImage(c:any,original=false){const key=original?
 export async function approveCapture(id:string,input:unknown,adminId:string){
   const c=await prisma.productCapture.findFirst({where:{id,shared:true}});if(!c)throw new CaptureError('Shared capture not found',404);
   if(c.approvedAt)throw new CaptureError('This capture was already approved.',409);
+  if(c.teamMemberId&&!c.submittedAt)throw new CaptureError('The team member must review and submit this product first.',409);
   if(!c.processedKey || !c.barcode)throw new CaptureError('A cleaned photo and a scanned barcode are needed before approval.',409);
   const checked=barcodeProductSchema.validate(input,{stripUnknown:false});if(checked.error)throw new CaptureError(checked.error.message);
   if(normalizeGtin(checked.value.barcode)!==c.gtin)throw new CaptureError('The reviewed barcode must match the scanned capture.');
@@ -102,8 +107,76 @@ export async function approveCapture(id:string,input:unknown,adminId:string){
   // approvals/imports cannot silently overwrite an existing global identity.
   const row=await prisma.$transaction(async tx=>{
     await tx.$queryRaw`SELECT id FROM "ProductCapture" WHERE id=${id} FOR UPDATE`;
-    const current=await tx.productCapture.findUniqueOrThrow({where:{id}});if(current.approvedAt)throw new CaptureError('This capture was already approved.',409);
+    const current=await tx.productCapture.findUniqueOrThrow({where:{id}});if(current.teamMemberId&&!current.submittedAt)throw new CaptureError('This product is no longer submitted for review.',409);if(current.approvedAt)throw new CaptureError('This capture was already approved.',409);
     const product=await tx.barcodeProduct.create({data:{...checked.value,imageUrl:stored.url,gtin:c.gtin!,updatedBy:adminId}});
     await tx.productCapture.update({where:{id},data:{approvedAt:new Date(),approvedBy:adminId}});return product;
   });return row;
+}
+
+function photoMime(key:string){return key.endsWith('.png')?'image/png':key.endsWith('.webp')?'image/webp':'image/jpeg';}
+export async function ownTeamCapture(id:string,teamMemberId:string){
+ const c=await prisma.productCapture.findFirst({where:{id,teamMemberId,shopId:null}});
+ if(!c)throw new CaptureError('Product capture not found.',404);return c;
+}
+async function saveCapturePhoto(key:string,file:PhotoFile,hash:string){
+ try{await bucket().file(key).save(file.buffer,{resumable:false,validation:'crc32c',metadata:{contentType:file.mimetype,metadata:{sha256:hash}},preconditionOpts:{ifGenerationMatch:0}});}
+ catch(error:any){if(Number(error.code)!==412)throw error;const [metadata]=await bucket().file(key).getMetadata();if(metadata.metadata?.sha256!==hash)throw new CaptureError('The saved photo differs. Start a new capture.',409);}
+}
+export async function createTeamCapture(id:string,teamMemberId:string,front:PhotoFile,barcode:PhotoFile){
+ let frontExt:string,barcodeExt:string;
+ try{frontExt=validateProductPhoto(front);barcodeExt=validateProductPhoto(barcode);}catch(e){throw new CaptureError((e as Error).message);}
+ const imageHash=createHash('sha256').update(front.buffer).digest('hex');
+ const barcodeImageHash=createHash('sha256').update(barcode.buffer).digest('hex');
+ if(imageHash===barcodeImageHash)throw new CaptureError('Take a separate close photo of the barcode. Both photos are the same.');
+ let c=await prisma.productCapture.findUnique({where:{id}});
+ if(c&&(c.teamMemberId!==teamMemberId||c.imageHash!==imageHash||c.barcodeImageHash!==barcodeImageHash))throw new CaptureError('This capture belongs to different photos or another team member.',409);
+ if(!c){
+  if(await prisma.productCapture.count({where:{teamMemberId,status:{in:['UPLOADING','QUEUED','PROCESSING']}}})>=100)throw new CaptureError('Let your waiting products finish before adding more.',429);
+  try{c=await prisma.productCapture.create({data:{id,teamMemberId,actorId:teamMemberId,shared:true,imageHash,barcodeImageHash,
+   imageKey:`captures/team_${teamMemberId}/${id}/original.${frontExt}`,barcodeImageKey:`captures/team_${teamMemberId}/${id}/barcode.${barcodeExt}`}});}
+  catch(e:any){if(e.code!=='P2002')throw e;return createTeamCapture(id,teamMemberId,front,barcode);}
+ }
+ if(c.status==='UPLOADING'){
+  await Promise.all([saveCapturePhoto(c.imageKey,front,imageHash),saveCapturePhoto(c.barcodeImageKey!,barcode,barcodeImageHash)]);
+  c=await prisma.productCapture.update({where:{id},data:{status:'QUEUED',error:null}});
+ }
+ return captureView(c);
+}
+export async function readBarcodePhoto(c:any){
+ if(!c.barcodeImageKey)throw new CaptureError('A barcode photo has not been saved.',404);
+ const [bytes]=await bucket().file(c.barcodeImageKey).download();return {bytes,type:photoMime(c.barcodeImageKey)};
+}
+export const teamReviewSchema=Joi.object({
+ name:Joi.string().trim().min(1).max(200).required(),
+ barcode:Joi.string().trim().required().custom((v,h)=>normalizeGtin(v)?v:h.message({custom:'Check or scan a valid package barcode.'})),
+ brand:Joi.string().trim().max(120).allow('').required(),packLabel:Joi.string().trim().max(120).allow('').required(),
+ category:Joi.string().trim().max(100).allow('').required(),confirmed:Joi.valid(true).required(),
+}).unknown(false);
+export async function submitTeamCapture(id:string,teamMemberId:string,input:unknown){
+ const checked=teamReviewSchema.validate(input);if(checked.error)throw new CaptureError(checked.error.message);
+ return prisma.$transaction(async tx=>{
+  await tx.$queryRaw`SELECT id FROM "ProductCapture" WHERE id=${id} FOR UPDATE`;
+  const c=await tx.productCapture.findFirst({where:{id,teamMemberId,shopId:null}});
+  if(!c)throw new CaptureError('Product capture not found.',404);
+  if(c.approvedAt)throw new CaptureError('This product is already published.',409);
+  if(c.submittedAt){
+   const saved=c.draft as Record<string,unknown>;
+   if(['name','barcode','brand','packLabel','category'].some(key=>saved[key]!==checked.value[key]))throw new CaptureError('This product was already submitted with different details.',409);
+   return captureView(c);
+  }
+  if(c.status!=='READY'||!c.draft||!c.processedKey||!c.barcodeImageKey)throw new CaptureError('Wait for photo processing to finish before submitting.',409);
+  const {confirmed,...details}=checked.value,gtin=normalizeGtin(details.barcode)!;
+  if(await tx.barcodeProduct.findUnique({where:{gtin}}))throw new CaptureError('This barcode is already in the catalogue. No duplicate was added.',409);
+  if(await tx.productCapture.findFirst({where:{id:{not:id},gtin,submittedAt:{not:null},approvedAt:null}}))throw new CaptureError('This barcode is already awaiting review.',409);
+  return captureView(await tx.productCapture.update({where:{id},data:{barcode:details.barcode,gtin,draft:{...(c.draft as object),...details},submittedAt:new Date(),reviewNote:null}}));
+ });
+}
+export async function returnTeamCapture(id:string,note:string){
+ return prisma.$transaction(async tx=>{
+  await tx.$queryRaw`SELECT id FROM "ProductCapture" WHERE id=${id} FOR UPDATE`;
+  const c=await tx.productCapture.findFirst({where:{id,teamMemberId:{not:null},shared:true}});
+  if(!c)throw new CaptureError('Team product not found.',404);
+  if(c.approvedAt||!c.submittedAt)throw new CaptureError('Only submitted products can be returned.',409);
+  return captureView(await tx.productCapture.update({where:{id},data:{submittedAt:null,reviewNote:note}}));
+ });
 }
