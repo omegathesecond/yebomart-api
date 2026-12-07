@@ -237,7 +237,12 @@ model DeviceMutation {
 // Capture identity before stock/prices. Originals and unapproved cutouts are private.
 model ProductCapture {
   id            String   @id
-  shopId        String
+  shopId        String?
+  teamMemberId  String?
+  barcodeImageKey String?
+  barcodeImageHash String?
+  submittedAt   DateTime?
+  reviewNote    String?
   actorId       String
   shared        Boolean  @default(false)
   barcode       String?
@@ -258,6 +263,7 @@ model ProductCapture {
   @@index([shopId, createdAt])
   @@index([status, nextAttemptAt])
   @@index([shared, approvedAt])
+  @@index([teamMemberId, createdAt])
 }
 
 // ==================== SALES & TRANSACTIONS ====================
@@ -982,6 +988,7 @@ enum AdminRole {
   SUPER_ADMIN
   ADMIN
   SUPPORT
+  CATALOGUE_COLLECTOR
 }
 
 /// Which YeboMart plan a shop is on. TILL (free) is the absence of an ACTIVE
