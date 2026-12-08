@@ -1,4 +1,5 @@
-import { createHash } from 'crypto';
+import {validateEditedProductPhoto} from './product-photo-edit.service';
+import { createHash,randomUUID } from 'crypto';
 import { Storage } from '@google-cloud/storage';
 import { GoogleAuth } from 'google-auth-library';
 import Joi from 'joi';
@@ -13,7 +14,7 @@ const storage = new Storage({ retryOptions:{totalTimeout:20,maxRetries:1} });
 function bucket() { const name=process.env.CAPTURE_PHOTO_BUCKET;if(!name)throw new Error('Private capture storage is not configured');return storage.bucket(name); }
 function origin(){const value=process.env.YEBOMART_PUBLIC_API_URL;if(!value)throw new Error('Product photo URLs are not configured');return value.replace(/\/$/,'');}
 const imageUrl=(id:string,original=false)=>origin()+'/api/captures/'+id+'/image'+(original?'?original=true':'');
-export function captureView(c:any){return {teamMemberId:c.teamMemberId,hasBarcodePhoto:!!c.barcodeImageKey,submittedAt:c.submittedAt,reviewNote:c.reviewNote,id:c.id,barcode:c.barcode,shared:c.shared,status:c.status,draft:c.draft,error:c.error,approvedAt:c.approvedAt,createdAt:c.createdAt,updatedAt:c.updatedAt,imageUrl:c.processedKey?imageUrl(c.id):null,originalUrl:imageUrl(c.id,true)};}
+export function captureView(c:any){return {teamMemberId:c.teamMemberId,hasBarcodePhoto:!!c.barcodeImageKey,submittedAt:c.submittedAt,reviewNote:c.reviewNote,id:c.id,barcode:c.barcode,shared:c.shared,status:c.status,draft:c.draft,error:c.error,approvedAt:c.approvedAt,createdAt:c.createdAt,updatedAt:c.updatedAt,imageUrl:c.processedKey?imageUrl(c.id):null,photoEditedAt:(c.draft as any)?.photoEdit?.at||null,originalUrl:imageUrl(c.id,true)};}
 export async function ownCapture(id:string,shopId:string){const c=await prisma.productCapture.findFirst({where:{id,shopId}});if(!c)throw new CaptureError('Capture not found',404);return c;}
 export async function reserveCapture(input:{id:string;shopId:string;actorId:string;shared:boolean;imageHash:string;mimeType:string}) {
   const ext=({'image/jpeg':'jpg','image/png':'png','image/webp':'webp'} as Record<string,string>)[input.mimeType];
@@ -109,7 +110,7 @@ export async function approveCapture(id:string,input:unknown,adminId:string){
   // approvals/imports cannot silently overwrite an existing global identity.
   const row=await prisma.$transaction(async tx=>{
     await tx.$queryRaw`SELECT id FROM "ProductCapture" WHERE id=${id} FOR UPDATE`;
-    const current=await tx.productCapture.findUniqueOrThrow({where:{id}});if(current.teamMemberId&&!current.submittedAt)throw new CaptureError('This product is no longer submitted for review.',409);if(current.approvedAt)throw new CaptureError('This capture was already approved.',409);
+    const current=await tx.productCapture.findUniqueOrThrow({where:{id}});if(current.teamMemberId&&!current.submittedAt)throw new CaptureError('This product is no longer submitted for review.',409);if(current.approvedAt)throw new CaptureError('This capture was already approved.',409);if(current.processedKey!==c.processedKey)throw new CaptureError('The product photo changed. Refresh it before approving.',409);
     const product=await tx.barcodeProduct.create({data:{...checked.value,imageUrl:stored.url,gtin:c.gtin!,updatedBy:adminId}});
     await tx.productCapture.update({where:{id},data:{approvedAt:new Date(),approvedBy:adminId}});return product;
   });return row;
@@ -237,4 +238,34 @@ export async function deleteReviewedTeamCapture(id:string,expectedBarcode:string
   await tx.productCapture.update({where:{id},data:{status:'DELETED',barcode:null,gtin:null,submittedAt:null,approvedAt:null,approvedBy:null,reviewNote:'Deleted by the reviewer. Take new front and barcode photos to add this product again.',draft:{...(c.draft as object||{}),deletion}}});
   return {deleted:true,barcode,removedCatalogueRecord:catalogue.count>0};
  });
+}
+
+export async function readUneditedProductPhoto(c:any){
+ const key=(c.draft as any)?.photoEdit?.originalKey||c.processedKey||c.imageKey;
+ const [bytes]=await bucket().file(key).download();return {bytes,type:photoMime(key)};
+}
+export async function saveReviewedProductPhoto(id:string,file:PhotoFile,updatedAt:string,reviewer:string){
+ try{validateEditedProductPhoto(file)}catch(error){throw new CaptureError((error as Error).message)}
+ const c=await prisma.productCapture.findFirst({where:{id,shared:true,shopId:null,teamMemberId:{not:null}}});
+ if(!c)throw new CaptureError('Staff product submission not found.',404);
+ const check=(row:any)=>{if(row.status==='DELETED'||row.status==='PROCESSING'||row.status==='UPLOADING')throw new CaptureError('This product cannot be edited in its current state.',409);if(row.updatedAt.toISOString()!==updatedAt)throw new CaptureError('This product changed. Reopen the editor before saving.',409)};
+ check(c);
+ const key=`captures/team_${c.teamMemberId}/${c.id}/edits/${randomUUID()}.png`;
+ await bucket().file(key).save(file.buffer,{resumable:false,validation:'crc32c',metadata:{contentType:'image/png'},preconditionOpts:{ifGenerationMatch:0}});
+ const published=c.approvedAt?await storeProductImage(file,'catalogue'):null;
+ const saved=await prisma.$transaction(async tx=>{
+  await tx.$queryRaw`SELECT id FROM "ProductCapture" WHERE id=${id} FOR UPDATE`;
+  const current=await tx.productCapture.findUniqueOrThrow({where:{id}});check(current);
+  if(published){
+   const product=await tx.barcodeProduct.findUnique({where:{gtin:current.gtin!}});
+   if(!product)throw new CaptureError('The published barcode record is no longer available. Refresh this product.',409);
+   await tx.barcodeProduct.update({where:{gtin:product.gtin},data:{imageUrl:published.url,updatedBy:reviewer}});
+   if(product.imageUrl)await tx.product.updateMany({where:{imageUrl:product.imageUrl},data:{imageUrl:published.url,syncedAt:new Date()}});
+  }
+  const old=(current.draft as any)?.photoEdit;
+  const edit={at:new Date().toISOString(),by:reviewer,originalKey:old?.originalKey||current.processedKey||current.imageKey,previousKeys:[...(old?.previousKeys||[]),current.processedKey||current.imageKey].slice(-10)};
+  return tx.productCapture.update({where:{id},data:{processedKey:key,draft:{...(current.draft as object||{}),photoEdit:edit},...(current.status==='FAILED'&&current.draft?{status:'READY',error:null}:{})}});
+ });
+ if(saved.status==='READY'&&!saved.submittedAt&&!saved.approvedAt)await queueExtractedTeamProduct(id,saved.teamMemberId!);
+ return captureView(await prisma.productCapture.findUniqueOrThrow({where:{id}}));
 }
