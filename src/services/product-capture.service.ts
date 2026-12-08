@@ -248,7 +248,7 @@ export async function saveReviewedProductPhoto(id:string,file:PhotoFile,updatedA
  try{validateEditedProductPhoto(file)}catch(error){throw new CaptureError((error as Error).message)}
  const c=await prisma.productCapture.findFirst({where:{id,shared:true,shopId:null,teamMemberId:{not:null}}});
  if(!c)throw new CaptureError('Staff product submission not found.',404);
- const check=(row:any)=>{if(row.status==='DELETED'||row.status==='PROCESSING'||row.status==='UPLOADING')throw new CaptureError('This product cannot be edited in its current state.',409);if(row.updatedAt.toISOString()!==updatedAt)throw new CaptureError('This product changed. Reopen the editor before saving.',409)};
+ const check=(row:any)=>{if(!['READY','FAILED'].includes(row.status)||(row.status==='FAILED'&&!row.draft))throw new CaptureError('This product cannot be edited in its current state.',409);if(row.updatedAt.toISOString()!==updatedAt)throw new CaptureError('This product changed. Reopen the editor before saving.',409)};
  check(c);
  const key=`captures/team_${c.teamMemberId}/${c.id}/edits/${randomUUID()}.png`;
  await bucket().file(key).save(file.buffer,{resumable:false,validation:'crc32c',metadata:{contentType:'image/png'},preconditionOpts:{ifGenerationMatch:0}});

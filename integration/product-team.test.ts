@@ -219,6 +219,7 @@ it('saves an edited product photo without altering barcode evidence and publishe
 it('rejects image edits for private merchant captures, deleted submissions and malformed PNG files',async()=>{
  const id=await ready();let c=await prisma.productCapture.findUniqueOrThrow({where:{id}});
  expect((await editPhoto(id,c.updatedAt.toISOString(),Buffer.from('not-a-png'))).status).toBe(400);
+ c=await prisma.productCapture.update({where:{id},data:{status:'QUEUED'}});expect((await editPhoto(id,c.updatedAt.toISOString())).status).toBe(409);
  c=await prisma.productCapture.update({where:{id},data:{status:'DELETED'}});expect((await editPhoto(id,c.updatedAt.toISOString())).status).toBe(409);
  c=await prisma.productCapture.update({where:{id},data:{teamMemberId:null,shopId:'isolated-merchant',status:'READY'}});expect((await editPhoto(id,c.updatedAt.toISOString())).status).toBe(404);
 });
