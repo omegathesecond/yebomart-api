@@ -14,7 +14,7 @@ const router = Router();
 router.post('/login', validateRequest(adminLoginSchema), AdminController.login);
 
 // Protected routes (require admin auth)
-router.use(authenticateAdmin, requireAdminRole('SUPER_ADMIN','ADMIN','SUPPORT','CATALOGUE_COLLECTOR'));
+router.use(authenticateAdmin, requireAdminRole('SUPER_ADMIN','ADMIN','SUPPORT'));
 
 // Authenticated admin's own account (Settings page)
 router.get('/profile', AdminController.getProfile);

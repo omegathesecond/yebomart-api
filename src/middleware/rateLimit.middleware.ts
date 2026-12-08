@@ -48,3 +48,6 @@ export const posLimiter = rateLimit({
     message: 'Too many requests, please slow down',
   },
 });
+
+// The staff gateway shares one server IP; quota belongs to the verified collector.
+export const productCaptureLimiter=rateLimit({windowMs:60*60*1000,max:1000,keyGenerator:req=>(req as AuthRequest).user!.id,message:{success:false,message:'Your product upload limit was reached. Photos remain saved; retry later.'},standardHeaders:true,legacyHeaders:false});
