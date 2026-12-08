@@ -7,13 +7,9 @@ import {validateRequest} from '@middleware/validation.middleware';
 import {captureHandler} from './product-capture.routes';
 import {barcodeProductSchema} from '@services/barcode-catalogue.service';
 import * as capture from '@services/product-capture.service';
+import {reviewStates,searchStaffReviews} from '@services/catalogue-review-search.service';
 
 const staffPhotos={shared:true,shopId:null,teamMemberId:{not:null}};
-export const reviewStates=['review','processing','failed','details','returned','published','all'] as const;
-export function reviewFilter(state:string){
- const filters:Record<string,object>={review:{approvedAt:null,submittedAt:{not:null},status:'READY'},processing:{approvedAt:null,status:{in:['UPLOADING','QUEUED','PROCESSING']}},failed:{approvedAt:null,status:'FAILED'},details:{approvedAt:null,status:'READY',submittedAt:null,reviewNote:null},returned:{approvedAt:null,submittedAt:null,reviewNote:{not:null}},published:{approvedAt:{not:null}},all:{}};
- return {...staffPhotos,...filters[state]};
-}
 const authorize:RequestHandler=(req,res,next)=>{
  const expected=process.env.YEBOMART_CATALOGUE_REVIEW_KEY,provided=req.get('X-Catalogue-Review-Key');
  if(!expected){ApiResponse.serverError(res,'Catalogue review access is not configured.');return;}
@@ -30,12 +26,13 @@ async function staffCapture(id:string){
 export const catalogueReviewRoutes=Router();
 catalogueReviewRoutes.use(authorize);
 catalogueReviewRoutes.get('/captures',captureHandler(async(req,res)=>{
- const parsed=Joi.object({state:Joi.string().valid(...reviewStates).default('review'),page:Joi.number().integer().min(1).max(10000).default(1),q:Joi.string().trim().max(128).allow('').default('')}).validate(req.query);
+ const parsed=Joi.object({state:Joi.string().valid(...reviewStates).default('review'),page:Joi.number().integer().min(1).max(10000).default(1),q:Joi.string().trim().max(128).allow('').default(''),category:Joi.string().max(100).allow('').default('')}).validate(req.query);
  if(parsed.error)throw new capture.CaptureError(parsed.error.message);
- const {state,page,q}=parsed.value,where={...reviewFilter(state),...(q?{barcode:{contains:q}}:{})};
- const [rows,total]=await prisma.$transaction([prisma.productCapture.findMany({where,orderBy:{createdAt:'desc'},take:20,skip:(page-1)*20}),prisma.productCapture.count({where})]);
+ const {state,page,q,category}=parsed.value;
+ const {ids,total,categories}=await searchStaffReviews(state,page,q,category);
+ const rows=await prisma.productCapture.findMany({where:{...staffPhotos,id:{in:ids}},orderBy:[{createdAt:'desc'},{id:'desc'}]});
  const captures=await capture.teamCaptureViews(rows);
- return ApiResponse.success(res,{captures,total,page,pages:Math.max(1,Math.ceil(total/20))});
+ return ApiResponse.success(res,{captures,total,categories,page,pages:Math.max(1,Math.ceil(total/20))});
 }));
 catalogueReviewRoutes.get('/captures/:id',captureHandler(async(req,res)=>{
  const row=await staffCapture(req.params.id);return ApiResponse.success(res,{...(await capture.teamCaptureViews([row]))[0],approvedBy:row.approvedBy});
