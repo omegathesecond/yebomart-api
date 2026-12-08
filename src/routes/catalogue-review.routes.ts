@@ -1,5 +1,6 @@
 import {Router,RequestHandler} from 'express';
 import Joi from 'joi';
+import {parseProductPhoto} from '@middleware/product-photo.middleware';
 import {timingSafeEqual} from 'crypto';
 import {prisma} from '@config/prisma';
 import {ApiResponse} from '@utils/ApiResponse';
@@ -39,8 +40,8 @@ catalogueReviewRoutes.get('/captures/:id',captureHandler(async(req,res)=>{
 }));
 catalogueReviewRoutes.get('/captures/:id/image',captureHandler(async(req,res)=>{
  const row=await staffCapture(req.params.id),photo=req.query.photo;
- if(!['front','barcode','cleaned'].includes(String(photo)))throw new capture.CaptureError('Choose a front, barcode or cleaned photo.');
- const image=photo==='barcode'?await capture.readBarcodePhoto(row):await capture.readCaptureImage(row,photo==='front');
+ if(!['front','barcode','cleaned','unedited'].includes(String(photo)))throw new capture.CaptureError('Choose a front, barcode or cleaned photo.');
+ const image=photo==='unedited'?await capture.readUneditedProductPhoto(row):photo==='barcode'?await capture.readBarcodePhoto(row):await capture.readCaptureImage(row,photo==='front');
  res.set({'Content-Type':image.type,'Cache-Control':'private, no-store'}).send(image.bytes);
 }));
 catalogueReviewRoutes.post('/captures/:id/approve',validateRequest(Joi.object({reviewed:Joi.boolean().valid(true).required(),product:barcodeProductSchema.required()}).unknown(false)),captureHandler(async(req,res)=>{
@@ -52,3 +53,5 @@ catalogueReviewRoutes.post('/captures/:id/return',validateRequest(Joi.object({no
 }));
 
 catalogueReviewRoutes.post('/captures/:id/delete',validateRequest(Joi.object({confirmed:Joi.valid(true).required(),barcode:Joi.string().max(32).allow('').required(),updatedAt:Joi.string().isoDate().required()}).unknown(false)),captureHandler(async(req,res)=>ApiResponse.success(res,await capture.deleteReviewedTeamCapture(req.params.id,req.body.barcode,req.body.updatedAt,req.user!.id))));
+
+catalogueReviewRoutes.post('/captures/:id/photo-edits',parseProductPhoto,validateRequest(Joi.object({updatedAt:Joi.string().isoDate().required()}).unknown(false)),captureHandler(async(req,res)=>ApiResponse.success(res,await capture.saveReviewedProductPhoto(req.params.id,req.file!,req.body.updatedAt,req.user!.id))));

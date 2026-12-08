@@ -1,3 +1,4 @@
+import {PNG} from 'pngjs';
 import {randomUUID} from 'crypto';
 import {beforeAll,afterAll,expect,it,vi} from 'vitest';
 import express from 'express';
@@ -191,4 +192,40 @@ it('will not delete in-flight processing or another submitted product’s barcod
  expect((await ceo('/captures/'+duplicate+'/delete',{confirmed:true,barcode:v.barcode,updatedAt:d.updatedAt.toISOString()})).status).toBe(409);
  const processing=await ready();const p=await prisma.productCapture.update({where:{id:processing},data:{status:'PROCESSING'}});
  expect((await ceo('/captures/'+processing+'/delete',{confirmed:true,barcode:p.barcode||'',updatedAt:p.updatedAt.toISOString()})).status).toBe(409);
+});
+
+function editedPng(){return PNG.sync.write({width:120,height:160,data:Buffer.alloc(120*160*4,255)} as PNG);}
+async function editPhoto(id:string,updatedAt:string,bytes=editedPng()){
+ const form=new FormData();form.append('file',new Blob([bytes],{type:'image/png'}),'product.png');form.append('updatedAt',updatedAt);
+ const response=await fetch(base+'/ceo/captures/'+id+'/photo-edits',{method:'POST',headers:{'X-Catalogue-Review-Key':'isolated-ceo-review-key','X-Catalogue-Reviewer':'central-reviewer'},body:form});return {status:response.status,body:await response.json() as any};
+}
+it('saves an edited product photo without altering barcode evidence and publishes the edited version',async()=>{
+ const id=await ready(),v=input();await submitTeamCapture(id,collector,v);const before=await prisma.productCapture.findUniqueOrThrow({where:{id}});
+ expect((await editPhoto(id,new Date(0).toISOString())).status).toBe(409);
+ const result=await editPhoto(id,before.updatedAt.toISOString());expect(result.status).toBe(200);expect(result.body.data.photoEditedAt).toBeTruthy();
+ const after=await prisma.productCapture.findUniqueOrThrow({where:{id}});expect(after.processedKey).toContain('/edits/');expect(after.imageKey).toBe(before.imageKey);expect(after.barcodeImageKey).toBe(before.barcodeImageKey);expect(after.barcode).toBe(before.barcode);expect(after.gtin).toBe(before.gtin);expect((after.draft as any).photoEdit.originalKey).toBe(before.processedKey);expect((after.draft as any).photoEdit.by).toBe('ceo_central-reviewer');
+ const product=await approveCapture(id,publishInput(v),'ceo_central-reviewer');published.push(product.gtin);
+ const shop=await prisma.shop.create({data:{name:'Photo edit QA',ownerName:'QA',ownerPhone:randomUUID(),ownerYeboidSub:randomUUID()}});
+ try{
+  const stock=await prisma.product.create({data:{shopId:shop.id,name:'Existing stock',costPrice:5,sellPrice:10,quantity:7,imageUrl:product.imageUrl}});
+  const custom=await prisma.product.create({data:{shopId:shop.id,name:'Custom photo',costPrice:6,sellPrice:12,quantity:3,imageUrl:'https://example.test/custom.png'}});
+  const publishedBefore=await prisma.productCapture.findUniqueOrThrow({where:{id}});expect((await editPhoto(id,publishedBefore.updatedAt.toISOString())).status).toBe(200);
+  const current=await prisma.barcodeProduct.findUniqueOrThrow({where:{gtin:product.gtin}});expect(current.imageUrl).not.toBe(product.imageUrl);
+  expect(await prisma.product.findUniqueOrThrow({where:{id:stock.id}})).toMatchObject({imageUrl:current.imageUrl,costPrice:5,sellPrice:10,quantity:7});
+  expect((await prisma.product.findUniqueOrThrow({where:{id:custom.id}})).imageUrl).toBe('https://example.test/custom.png');
+ }finally{await prisma.product.deleteMany({where:{shopId:shop.id}});await prisma.shop.delete({where:{id:shop.id}})}
+ const unchanged=await prisma.productCapture.findUniqueOrThrow({where:{id}});expect(unchanged.barcode).toBe(v.barcode);expect(unchanged.approvedBy).toBe('ceo_central-reviewer');
+});
+it('rejects image edits for private merchant captures, deleted submissions and malformed PNG files',async()=>{
+ const id=await ready();let c=await prisma.productCapture.findUniqueOrThrow({where:{id}});
+ expect((await editPhoto(id,c.updatedAt.toISOString(),Buffer.from('not-a-png'))).status).toBe(400);
+ c=await prisma.productCapture.update({where:{id},data:{status:'DELETED'}});expect((await editPhoto(id,c.updatedAt.toISOString())).status).toBe(409);
+ c=await prisma.productCapture.update({where:{id},data:{teamMemberId:null,shopId:'isolated-merchant',status:'READY'}});expect((await editPhoto(id,c.updatedAt.toISOString())).status).toBe(404);
+});
+
+it('does not publish a stale photo when an edit wins during approval upload',async()=>{
+ const id=await ready(),v=input();await submitTeamCapture(id,collector,v);
+ provider.upload.mockImplementationOnce(async()=>{await prisma.productCapture.update({where:{id},data:{processedKey:'captures/qa/new-edit.png'}})});
+ await expect(approveCapture(id,publishInput(v),'ceo_central-reviewer')).rejects.toThrow('photo changed');
+ expect((await prisma.productCapture.findUniqueOrThrow({where:{id}})).approvedAt).toBeNull();
 });

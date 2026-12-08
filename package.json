@@ -50,6 +50,7 @@
     "jsonwebtoken": "9.0.2",
     "morgan": "1.10.0",
     "multer": "1.4.5-lts.1",
+    "pngjs": "^7.0.0",
     "uuid": "^13.0.0"
   },
   "devDependencies": {
@@ -61,6 +62,7 @@
     "@types/morgan": "1.9.9",
     "@types/multer": "1.4.11",
     "@types/node": "20.10.5",
+    "@types/pngjs": "^6.0.5",
     "@types/uuid": "^10.0.0",
     "@typescript-eslint/eslint-plugin": "6.15.0",
     "@typescript-eslint/parser": "6.15.0",
