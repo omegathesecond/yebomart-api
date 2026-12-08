@@ -10,7 +10,7 @@ vi.mock('../src/services/yeboai.client',()=>({yeboAI:provider.ai}));
 vi.mock('@yebo/mcp-server',()=>({extractBearerToken:(h?:string)=>h?.replace(/^Bearer /,''),JwksValidator:class{async verify(){throw new Error('Not YeboID');}}}));
 import {prisma} from '../src/config/prisma';
 import {JWTUtil} from '../src/utils/jwt';
-import {teamCaptureRoutes,productTeamRoutes} from '../src/routes/product-team.routes';
+import {staffCatalogueRoutes} from '../src/routes/product-team.routes';
 import {adminCaptureRoutes,captureRoutes} from '../src/routes/product-capture.routes';
 import {adminCatalogueRoutes} from '../src/routes/catalogue.routes';
 import adminRoutes from '../src/routes/admin.routes';
@@ -29,7 +29,7 @@ async function account(role:'CATALOGUE_COLLECTOR'|'SUPER_ADMIN'|'SUPPORT'){
 function token(id:string,role='SUPER_ADMIN'){return JWTUtil.generateAdminToken({id,email:'qa@example.test',role,type:'admin'});}
 async function request(method:string,path:string,id=collector,body?:object|FormData){
  const multipart=body instanceof FormData;
- const response=await fetch(base+path,{method,headers:{Authorization:'Bearer '+token(id),...(!multipart&&{'Content-Type':'application/json'})},body:multipart?body:body&&JSON.stringify(body)});
+ const response=await fetch(base+path,{method,headers:{...(id.startsWith('yeboid_')?{'X-Staff-Catalogue-Key':process.env.YEBOMART_STAFF_CATALOGUE_KEY!,'X-Staff-Subject':id.slice(7)}:{Authorization:'Bearer '+token(id)}),...(!multipart&&{'Content-Type':'application/json'})},body:multipart?body:body&&JSON.stringify(body)});
  const data=await response.json() as any;return {status:response.status,body:data};
 }
 async function capture(actor=collector){const id=randomUUID();captures.push(id);await createTeamCapture(id,actor,front,barcodePhoto);return id;}
@@ -37,29 +37,20 @@ async function ready(actor=collector){const id=await capture(actor);provider.ai.
 const publishInput=(v:ReturnType<typeof input>)=>({barcode:v.barcode,name:v.name,brand:v.brand,packLabel:v.packLabel,category:v.category,imageUrl:'',markets:[],source:'Synthetic phone QA review',sourceUrl:''});
 beforeAll(async()=>{
  Object.assign(process.env,{CAPTURE_PHOTO_BUCKET:'private-qa',PUBLIC_PHOTO_BUCKET:'public-qa',YEBOMART_PUBLIC_API_URL:'https://api.example.test',PHOTO_WORKER_URL:'https://worker.example.test'});
- collector=await account('CATALOGUE_COLLECTOR');other=await account('CATALOGUE_COLLECTOR');superId=await account('SUPER_ADMIN');support=await account('SUPPORT');
- const app=express();app.use(express.json());app.use('/admin/team-captures',teamCaptureRoutes);app.use('/admin/product-team',productTeamRoutes);app.use('/admin/captures',adminCaptureRoutes);app.use('/admin/catalogue',adminCatalogueRoutes);app.use('/admin',adminRoutes);app.use('/captures',captureRoutes);
+ collector='yeboid_'+randomUUID();other='yeboid_'+randomUUID();process.env.YEBOMART_STAFF_CATALOGUE_KEY='isolated-staff-catalogue-gateway-key';superId=await account('SUPER_ADMIN');support=await account('SUPPORT');
+ const app=express();app.use(express.json());app.use('/staff/captures',staffCatalogueRoutes);app.use('/admin/captures',adminCaptureRoutes);app.use('/admin/catalogue',adminCatalogueRoutes);app.use('/admin',adminRoutes);app.use('/captures',captureRoutes);
  server=await new Promise<Server>(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});base='http://127.0.0.1:'+(server.address() as any).port;
 });
 afterAll(async()=>{
  server?.closeAllConnections();if(server)await new Promise<void>(resolve=>server.close(()=>resolve()));
  await prisma.productCapture.deleteMany({where:{id:{in:captures}}});await prisma.barcodeProduct.deleteMany({where:{gtin:{in:published}}});await prisma.admin.deleteMany({where:{id:{in:admins}}});await prisma.$disconnect();
 });
-it('restricts collector accounts on every existing internal surface even with a forged elevated role claim',async()=>{
- for(const path of ['/admin/dashboard','/admin/shops','/admin/users','/admin/subscriptions','/admin/catalogue','/admin/captures','/admin/product-team'])expect((await request('GET',path)).status,path).toBe(403);
- expect((await request('GET','/admin/profile')).status).toBe(200);
- expect((await request('GET','/admin/team-captures',support)).status).toBe(403);
- const shopRequest=await request('GET','/captures');expect(shopRequest.status).toBe(401);
-});
-it('creates only restricted accounts with hashed passwords, never exposes passwords and denies collector provisioning',async()=>{
- const email=prefix+'-new@example.com';
- expect((await request('POST','/admin/product-team',collector,{name:'QA',email,password:'long-qa-password'})).status).toBe(403);
- expect((await request('POST','/admin/product-team',superId,{name:'QA member',email,password:'long-qa-password',role:'SUPER_ADMIN'})).status).toBe(400);
- const result=await request('POST','/admin/product-team',superId,{name:'QA member',email,password:'long-qa-password'});
- // Role is server-owned; elevation fields are rejected.
- expect(result.status).toBe(201);admins.push(result.body.data.id);expect(result.body.data.password).toBeUndefined();
- const saved=await prisma.admin.findUniqueOrThrow({where:{id:result.body.data.id}});expect(saved.role).toBe('CATALOGUE_COLLECTOR');expect(await bcrypt.compare('long-qa-password',saved.password)).toBe(true);
- expect((await request('POST','/admin/product-team',superId,{name:'QA',email,password:'long-qa-password'})).status).toBe(409);
+it('accepts only the authenticated staff gateway and an exact verified subject',async()=>{
+ expect((await fetch(base+'/staff/captures')).status).toBe(401);
+ expect((await fetch(base+'/staff/captures',{headers:{'X-Staff-Catalogue-Key':'wrong','X-Staff-Subject':collector.slice(7)}})).status).toBe(401);
+ expect((await fetch(base+'/staff/captures',{headers:{'X-Staff-Catalogue-Key':process.env.YEBOMART_STAFF_CATALOGUE_KEY!,'X-Staff-Subject':'not-a-subject'}})).status).toBe(400);
+ expect((await request('GET','/staff/captures')).status).toBe(200);
+ expect((await request('GET','/admin/dashboard')).status).toBe(401);
 });
 it('saves both originals once, rejects changed ownership or bytes and never accepts the same file twice',async()=>{
  const id=await capture();const before=provider.upload.mock.calls.length;
@@ -70,9 +61,9 @@ it('saves both originals once, rejects changed ownership or bytes and never acce
 });
 it('rejects missing or invalid multipart photos and accepts a real two-part upload',async()=>{
  const missing=new FormData();missing.append('front',new Blob([front.buffer],{type:'image/png'}),'front.png');
- expect((await request('POST','/admin/team-captures/'+randomUUID(),collector,missing)).status).toBe(400);
+ expect((await request('POST','/staff/captures/'+randomUUID(),collector,missing)).status).toBe(400);
  const id=randomUUID();captures.push(id);const body=new FormData();body.append('front',new Blob([front.buffer],{type:'image/png'}),'front.png');body.append('barcode',new Blob([barcodePhoto.buffer],{type:'image/png'}),'barcode.png');
- expect((await request('POST','/admin/team-captures/'+id,collector,body)).status).toBe(201);
+ expect((await request('POST','/staff/captures/'+id,collector,body)).status).toBe(201);
 });
 it('reads both photos, prefers barcode evidence and reports conflicting identities',async()=>{
  const id=await capture(),barcode=code();const before=provider.ai.mock.calls.length;
@@ -99,12 +90,12 @@ it('fails visibly when either OCR call fails and retains both originals for retr
  const id=await capture();provider.ai.mockResolvedValueOnce({draft}).mockRejectedValueOnce(new Error('OCR offline'));
  await expect(processCapture(id)).rejects.toThrow('original is saved');
  const row=await prisma.productCapture.findUniqueOrThrow({where:{id}});expect(row.status).toBe('FAILED');expect(row.draft).toBeNull();expect(row.barcodeImageKey).toBeTruthy();expect(row.imageKey).toBeTruthy();expect(row.error).toContain('could not finish');
- expect((await request('POST','/admin/team-captures/'+id+'/retry')).status).toBe(200);
+ expect((await request('POST','/staff/captures/'+id+'/retry')).status).toBe(200);
 });
 it('limits list, photo, submission and retry access to the original team member',async()=>{
- const id=await ready(other);const list=await request('GET','/admin/team-captures');expect(list.body.data.captures.some((c:any)=>c.id===id)).toBe(false);
- for(const path of ['/image','/submit','/retry'])expect((await request(path==='/image'?'GET':'POST','/admin/team-captures/'+id+path,collector,path==='/submit'?input():undefined)).status).toBe(404);
- expect((await request('GET','/admin/team-captures?page=-1')).status).toBe(400);
+ const id=await ready(other);const list=await request('GET','/staff/captures');expect(list.body.data.captures.some((c:any)=>c.id===id)).toBe(false);
+ for(const path of ['/image','/submit','/retry'])expect((await request(path==='/image'?'GET':'POST','/staff/captures/'+id+path,collector,path==='/submit'?input():undefined)).status).toBe(404);
+ expect((await request('GET','/staff/captures?page=-1')).status).toBe(400);
 });
 it('requires OCR completion, valid barcode and explicit human confirmation',async()=>{
  const pending=await capture();await expect(submitTeamCapture(pending,collector,input())).rejects.toThrow('Wait for photo processing');
@@ -124,7 +115,7 @@ it('submits edited details once, returns them with a reason, resubmits and publi
  await submitTeamCapture(id,collector,{...v,packLabel:'500 ml'});
  const product=await approveCapture(id,publishInput({...v,packLabel:'500 ml'}),superId);published.push(product.gtin);
  expect(product.name).toBe(v.name);expect(product.packLabel).toBe('500 ml');expect(await prisma.product.count()).toBe(before);
- expect((await request('GET','/admin/team-captures')).body.data.captures.find((c:any)=>c.id===id).approvedAt).toBeTruthy();
+ expect((await request('GET','/staff/captures')).body.data.captures.find((c:any)=>c.id===id).approvedAt).toBeTruthy();
  await expect(returnTeamCapture(id,'Too late')).rejects.toThrow('Only submitted');
 });
 it('prevents two concurrent submissions from reserving the same barcode',async()=>{
@@ -132,14 +123,6 @@ it('prevents two concurrent submissions from reserving the same barcode',async()
  const results=await Promise.allSettled([submitTeamCapture(a,collector,v),submitTeamCapture(b,other,v)]);
  expect(results.filter(r=>r.status==='fulfilled')).toHaveLength(1);expect(results.filter(r=>r.status==='rejected')).toHaveLength(1);
 });
-it('immediately revokes disabled accounts and current-role checks reject stale collector privileges',async()=>{
- expect((await request('PATCH','/admin/product-team/'+other,superId,{isActive:false})).status).toBe(200);
- expect((await request('GET','/admin/team-captures',other)).status).toBe(401);
- expect((await request('GET','/admin/profile',other)).status).toBe(401);
- await prisma.admin.update({where:{id:other},data:{isActive:true,role:'SUPPORT'}});
- expect((await request('GET','/admin/team-captures',other)).status).toBe(403);
-});
-
 it('finds the existing product for equivalent UPC/EAN and ISBN inputs before another submission',async()=>{
  const id=await ready(),v={...input(),barcode:'0-306-40615-2'};await submitTeamCapture(id,collector,v);
  const waiting=await lookupTeamIdentifier('9780306406157',other);expect(waiting.pending).toBe(true);expect(waiting.product).toBeNull();
@@ -149,4 +132,11 @@ it('finds the existing product for equivalent UPC/EAN and ISBN inputs before ano
  const rows=await teamCaptureViews([await prisma.productCapture.findUniqueOrThrow({where:{id:duplicate}})]);expect(rows[0].existingProduct?.gtin).toBe(product.gtin);
  await expect(submitTeamCapture(duplicate,other,{...v,barcode:'9780306406157'})).rejects.toThrow('already in the catalogue');
  expect(await prisma.barcodeProduct.count({where:{gtin:product.gtin}})).toBe(1);
+});
+
+it('queues complete two-photo OCR results for review without a collector form and reserves an identity once',async()=>{
+ const barcode=code(),a=await capture(),b=await capture(other);provider.ai.mockResolvedValue({draft:{...draft,barcode,name:'Photo-only QA product'}});
+ await processCapture(a);const first=await prisma.productCapture.findUniqueOrThrow({where:{id:a}});expect(first.submittedAt).toBeTruthy();expect(first.approvedAt).toBeNull();
+ await processCapture(b);const second=await prisma.productCapture.findUniqueOrThrow({where:{id:b}});expect(second.submittedAt).toBeNull();expect(second.reviewNote).toContain('awaiting review');expect((await teamCaptureViews([second]))[0].pendingDuplicate).toBe(true);
+ expect(await prisma.productCapture.count({where:{gtin:first.gtin,submittedAt:{not:null},approvedAt:null}})).toBe(1);
 });

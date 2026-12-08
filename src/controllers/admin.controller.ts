@@ -36,7 +36,7 @@ export class AdminController {
         where: { email: email.toLowerCase() },
       });
 
-      if (!admin || !admin.isActive) {
+      if (!admin || !admin.isActive || admin.role==='CATALOGUE_COLLECTOR') {
         ApiResponse.unauthorized(res, 'Invalid credentials');
         return;
       }

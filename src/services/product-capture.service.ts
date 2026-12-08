@@ -78,6 +78,7 @@ export async function processCapture(id:string){
     if(label.status==='fulfilled')await prisma.productCapture.update({where:{id},data:{draft:label.value}});
     if(image.status==='rejected'||label.status==='rejected')throw new Error(image.status==='rejected'?'Product cutout failed':'Product label reading failed');
     await prisma.productCapture.update({where:{id},data:{status:'READY',error:null,leaseUntil:null}});
+    if(c.teamMemberId)await queueExtractedTeamProduct(id,c.teamMemberId);
     return {done:true};
   }catch(error){
     console.error('Product capture processing failed',id,error instanceof Error?error.message:'Unknown error');
@@ -154,6 +155,9 @@ export const teamReviewSchema=Joi.object({
 }).unknown(false);
 export async function submitTeamCapture(id:string,teamMemberId:string,input:unknown){
  const checked=teamReviewSchema.validate(input);if(checked.error)throw new CaptureError(checked.error.message);
+ return storeTeamSubmission(id,teamMemberId,checked.value);
+}
+async function storeTeamSubmission(id:string,teamMemberId:string,input:any){
  return prisma.$transaction(async tx=>{
   await tx.$queryRaw`SELECT id FROM "ProductCapture" WHERE id=${id} FOR UPDATE`;
   const c=await tx.productCapture.findFirst({where:{id,teamMemberId,shopId:null}});
@@ -161,11 +165,11 @@ export async function submitTeamCapture(id:string,teamMemberId:string,input:unkn
   if(c.approvedAt)throw new CaptureError('This product is already published.',409);
   if(c.submittedAt){
    const saved=c.draft as Record<string,unknown>;
-   if(['name','barcode','brand','packLabel','category'].some(key=>saved[key]!==checked.value[key]))throw new CaptureError('This product was already submitted with different details.',409);
+   if(['name','barcode','brand','packLabel','category'].some(key=>saved[key]!==input[key]))throw new CaptureError('This product was already submitted with different details.',409);
    return captureView(c);
   }
   if(c.status!=='READY'||!c.draft||!c.processedKey||!c.barcodeImageKey)throw new CaptureError('Wait for photo processing to finish before submitting.',409);
-  const {confirmed,...details}=checked.value,gtin=normalizeGtin(details.barcode)!;
+  const {confirmed,...details}=input,gtin=normalizeGtin(details.barcode)!;
   if(await tx.barcodeProduct.findUnique({where:{gtin}}))throw new CaptureError('This barcode is already in the catalogue. No duplicate was added.',409);
   if(await tx.productCapture.findFirst({where:{id:{not:id},gtin,submittedAt:{not:null},approvedAt:null}}))throw new CaptureError('This barcode is already awaiting review.',409);
   return captureView(await tx.productCapture.update({where:{id},data:{barcode:details.barcode,gtin,draft:{...(c.draft as object),...details},submittedAt:new Date(),reviewNote:null}}));
@@ -192,5 +196,24 @@ export async function teamCaptureViews(rows:any[]){
  const identifier=(c:any)=>c.barcode||(c.draft as any)?.barcode||'';
  const known=await BarcodeCatalogueService.knownProducts(rows.map(identifier));
  const products=new Map(known.map(p=>[p.gtin,p]));
- return rows.map(c=>({...captureView(c),existingProduct:products.get(normalizeGtin(identifier(c))||'')||null}));
+ const pending=await prisma.productCapture.findMany({where:{gtin:{in:rows.map(c=>normalizeGtin(identifier(c))).filter((g):g is string=>!!g)},submittedAt:{not:null},approvedAt:null},select:{gtin:true}});
+ const waiting=new Set(pending.map(c=>c.gtin));
+ return rows.map(c=>({...captureView(c),pendingDuplicate:!c.submittedAt&&!c.approvedAt&&waiting.has(normalizeGtin(identifier(c))||''),existingProduct:products.get(normalizeGtin(identifier(c))||'')||null}));
+}
+
+/** Photo-only collection: OCR drafts go to the reviewer without a collector form. */
+export async function queueExtractedTeamProduct(id:string,teamMemberId:string){
+ const c=await ownTeamCapture(id,teamMemberId);const draft=c.draft as any;
+ if(c.submittedAt||c.approvedAt||c.reviewNote)return;
+ const gtin=normalizeGtin(draft?.barcode||'');
+ if(!gtin||!draft?.name?.trim()){
+  await prisma.productCapture.update({where:{id},data:{reviewNote:'The name or barcode was not clear. Check details or photograph it again.'}});return;
+ }
+ const match=await lookupTeamIdentifier(draft.barcode,teamMemberId,id);
+ if(match.product||match.pending){await prisma.productCapture.update({where:{id},data:{barcode:draft.barcode,gtin,reviewNote:match.message}});return;}
+ // Keep the exact OCR evidence and warnings for the admin reviewer.
+ try{await storeTeamSubmission(id,teamMemberId,{name:draft.name,barcode:draft.barcode,brand:draft.brand||'',packLabel:draft.packLabel||'',category:draft.category||''});}
+ catch(e:any){if(e.code!=='P2002'&&!(e instanceof CaptureError&&e.status===409))throw e;
+  await prisma.productCapture.update({where:{id},data:{barcode:draft.barcode,gtin,reviewNote:'This barcode is already in the database or awaiting review. No duplicate was added.'}});
+ }
 }
