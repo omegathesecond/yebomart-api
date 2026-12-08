@@ -10,6 +10,7 @@ vi.mock('../src/services/yeboai.client',()=>({yeboAI:provider.ai}));
 vi.mock('@yebo/mcp-server',()=>({extractBearerToken:(h?:string)=>h?.replace(/^Bearer /,''),JwksValidator:class{async verify(){throw new Error('Not YeboID');}}}));
 import {prisma} from '../src/config/prisma';
 import {JWTUtil} from '../src/utils/jwt';
+import {catalogueReviewRoutes} from '../src/routes/catalogue-review.routes';
 import {staffCatalogueRoutes} from '../src/routes/product-team.routes';
 import {adminCaptureRoutes,captureRoutes} from '../src/routes/product-capture.routes';
 import {adminCatalogueRoutes} from '../src/routes/catalogue.routes';
@@ -33,12 +34,12 @@ async function request(method:string,path:string,id=collector,body?:object|FormD
  const data=await response.json() as any;return {status:response.status,body:data};
 }
 async function capture(actor=collector){const id=randomUUID();captures.push(id);await createTeamCapture(id,actor,front,barcodePhoto);return id;}
-async function ready(actor=collector){const id=await capture(actor);provider.ai.mockResolvedValue({draft});await processCapture(id);return id;}
+async function ready(actor=collector){const id=await capture(actor);provider.ai.mockResolvedValue({draft});await prisma.productCapture.update({where:{id},data:{nextAttemptAt:new Date(0)}});await processCapture(id);return id;}
 const publishInput=(v:ReturnType<typeof input>)=>({barcode:v.barcode,name:v.name,brand:v.brand,packLabel:v.packLabel,category:v.category,imageUrl:'',markets:[],source:'Synthetic phone QA review',sourceUrl:''});
 beforeAll(async()=>{
  Object.assign(process.env,{CAPTURE_PHOTO_BUCKET:'private-qa',PUBLIC_PHOTO_BUCKET:'public-qa',YEBOMART_PUBLIC_API_URL:'https://api.example.test',PHOTO_WORKER_URL:'https://worker.example.test'});
- collector='yeboid_'+randomUUID();other='yeboid_'+randomUUID();process.env.YEBOMART_STAFF_CATALOGUE_KEY='isolated-staff-catalogue-gateway-key';superId=await account('SUPER_ADMIN');support=await account('SUPPORT');
- const app=express();app.use(express.json());app.use('/staff/captures',staffCatalogueRoutes);app.use('/admin/captures',adminCaptureRoutes);app.use('/admin/catalogue',adminCatalogueRoutes);app.use('/admin',adminRoutes);app.use('/captures',captureRoutes);
+ collector='yeboid_'+randomUUID();other='yeboid_'+randomUUID();process.env.YEBOMART_STAFF_CATALOGUE_KEY='isolated-staff-catalogue-gateway-key';process.env.YEBOMART_CATALOGUE_REVIEW_KEY='isolated-ceo-review-key';superId=await account('SUPER_ADMIN');support=await account('SUPPORT');
+ const app=express();app.use(express.json());app.use('/ceo',catalogueReviewRoutes);app.use('/staff/captures',staffCatalogueRoutes);app.use('/admin/captures',adminCaptureRoutes);app.use('/admin/catalogue',adminCatalogueRoutes);app.use('/admin',adminRoutes);app.use('/captures',captureRoutes);
  server=await new Promise<Server>(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});base='http://127.0.0.1:'+(server.address() as any).port;
 });
 afterAll(async()=>{
@@ -139,4 +140,30 @@ it('queues complete two-photo OCR results for review without a collector form an
  await processCapture(a);const first=await prisma.productCapture.findUniqueOrThrow({where:{id:a}});expect(first.submittedAt).toBeTruthy();expect(first.approvedAt).toBeNull();
  await processCapture(b);const second=await prisma.productCapture.findUniqueOrThrow({where:{id:b}});expect(second.submittedAt).toBeNull();expect(second.reviewNote).toContain('awaiting review');expect((await teamCaptureViews([second]))[0].pendingDuplicate).toBe(true);
  expect(await prisma.productCapture.count({where:{gtin:first.gtin,submittedAt:{not:null},approvedAt:null}})).toBe(1);
+});
+
+async function ceo(path:string,body?:object,key='isolated-ceo-review-key'){
+ const response=await fetch(base+'/ceo'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Catalogue-Review-Key':key,'X-Catalogue-Reviewer':'central-reviewer'},...(body?{body:JSON.stringify(body)}:{})});return {status:response.status,body:await response.json() as any};
+}
+it('central review lists staff submissions only and accepts no collector credential',async()=>{
+ const id=await ready(),v=input();await submitTeamCapture(id,collector,v);
+ expect((await ceo('/captures',undefined,process.env.YEBOMART_STAFF_CATALOGUE_KEY)).status).toBe(401);
+ const list=await ceo('/captures?state=review');expect(list.status).toBe(200);expect(list.body.data.captures.some((c:any)=>c.id===id&&c.teamMemberId===collector)).toBe(true);
+ const merchant=await ready();await prisma.productCapture.update({where:{id:merchant},data:{teamMemberId:null,shopId:'isolated-merchant'}});
+ expect((await ceo('/captures/'+merchant)).status).toBe(404);expect((await ceo('/captures?state=all')).body.data.captures.some((c:any)=>c.id===merchant)).toBe(false);
+});
+it('central review approves with immutable dashboard attribution and preserves barcode uniqueness',async()=>{
+ const id=await ready(),v=input();await submitTeamCapture(id,collector,v);
+ expect((await ceo('/captures/'+id+'/approve',{reviewed:false,product:publishInput(v)})).status).toBe(400);
+ const result=await ceo('/captures/'+id+'/approve',{reviewed:true,product:publishInput(v)});expect(result.status).toBe(201);published.push(result.body.data.gtin);
+ expect((await prisma.productCapture.findUniqueOrThrow({where:{id}})).approvedBy).toBe('ceo_central-reviewer');
+ expect((await ceo('/captures?state=published')).body.data.captures.some((c:any)=>c.id===id)).toBe(true);
+ const duplicate=await ready(other);await prisma.productCapture.update({where:{id:duplicate},data:{barcode:v.barcode,gtin:result.body.data.gtin,submittedAt:new Date()}});
+ expect((await ceo('/captures/'+duplicate+'/approve',{reviewed:true,product:publishInput(v)})).status).toBe(409);
+ expect((await prisma.productCapture.findUniqueOrThrow({where:{id:duplicate}})).approvedAt).toBeNull();expect(await prisma.barcodeProduct.count({where:{gtin:result.body.data.gtin}})).toBe(1);
+});
+it('central return-for-changes preserves the staff record and original photos',async()=>{
+ const id=await ready(),v=input();await submitTeamCapture(id,collector,v);const before=await prisma.productCapture.findUniqueOrThrow({where:{id}});
+ const result=await ceo('/captures/'+id+'/return',{note:'Barcode digits need a clearer photo'});expect(result.status).toBe(200);
+ const after=await prisma.productCapture.findUniqueOrThrow({where:{id}});expect(after.submittedAt).toBeNull();expect(after.reviewNote).toContain('clearer');expect(after.teamMemberId).toBe(before.teamMemberId);expect(after.imageKey).toBe(before.imageKey);expect(after.barcodeImageKey).toBe(before.barcodeImageKey);
 });

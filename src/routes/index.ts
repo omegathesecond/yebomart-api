@@ -25,8 +25,10 @@ import webhookRoutes from '@routes/webhooks.routes';
 
 import {workspaceRoutes,restaurantRoutes,publicRestaurantRoutes,publicOrderRoutes} from '../restaurant/routes';
 import {staffCatalogueRoutes} from './product-team.routes';
+import {catalogueReviewRoutes} from './catalogue-review.routes';
 const router = Router();
 router.use('/internal/staff-catalogue',staffCatalogueRoutes);
+router.use('/internal/catalogue-review',catalogueReviewRoutes);
 router.use('/offline', offlineRoutes);
 router.use('/captures',captureRoutes);
 router.use('/admin/captures',adminCaptureRoutes);
