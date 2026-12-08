@@ -19,7 +19,12 @@ teamCaptureRoutes.get('/',captureHandler(async(req,res)=>{
  const page=Number(req.query.page||1);if(!Number.isInteger(page)||page<1)return ApiResponse.badRequest(res,'Choose a valid page.');
  const where={teamMemberId:req.user!.id,shopId:null};
  const [rows,total]=await prisma.$transaction([prisma.productCapture.findMany({where,orderBy:{createdAt:'desc'},skip:(page-1)*20,take:20}),prisma.productCapture.count({where})]);
- return ApiResponse.success(res,{captures:rows.map(capture.captureView),total,page});
+ return ApiResponse.success(res,{captures:await capture.teamCaptureViews(rows),total,page});
+}));
+teamCaptureRoutes.get('/lookup/:identifier',captureHandler(async(req,res)=>{
+ const id=typeof req.query.captureId==='string'?req.query.captureId:undefined;
+ if(id&&Joi.string().guid().validate(id).error)throw new capture.CaptureError('Use a valid capture ID.');
+ return ApiResponse.success(res,await capture.lookupTeamIdentifier(req.params.identifier,req.user!.id,id));
 }));
 teamCaptureRoutes.post('/:id',aiLimiter,(req,res,next)=>{
  if(Joi.string().guid().validate(req.params.id).error){ApiResponse.badRequest(res,'Use the saved capture ID.');return;}next();

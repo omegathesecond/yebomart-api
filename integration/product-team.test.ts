@@ -14,7 +14,7 @@ import {teamCaptureRoutes,productTeamRoutes} from '../src/routes/product-team.ro
 import {adminCaptureRoutes,captureRoutes} from '../src/routes/product-capture.routes';
 import {adminCatalogueRoutes} from '../src/routes/catalogue.routes';
 import adminRoutes from '../src/routes/admin.routes';
-import {createTeamCapture,processCapture,submitTeamCapture,approveCapture,returnTeamCapture} from '../src/services/product-capture.service';
+import {createTeamCapture,processCapture,submitTeamCapture,approveCapture,returnTeamCapture,lookupTeamIdentifier,teamCaptureViews} from '../src/services/product-capture.service';
 import {mergeProductPhotos} from '../src/services/product-photo.service';
 const prefix='phone-'+randomUUID();const admins:string[]=[],captures:string[]=[],published:string[]=[];
 let collector:string,other:string,superId:string,support:string,server:Server,base:string;
@@ -138,4 +138,15 @@ it('immediately revokes disabled accounts and current-role checks reject stale c
  expect((await request('GET','/admin/profile',other)).status).toBe(401);
  await prisma.admin.update({where:{id:other},data:{isActive:true,role:'SUPPORT'}});
  expect((await request('GET','/admin/team-captures',other)).status).toBe(403);
+});
+
+it('finds the existing product for equivalent UPC/EAN and ISBN inputs before another submission',async()=>{
+ const id=await ready(),v={...input(),barcode:'0-306-40615-2'};await submitTeamCapture(id,collector,v);
+ const waiting=await lookupTeamIdentifier('9780306406157',other);expect(waiting.pending).toBe(true);expect(waiting.product).toBeNull();
+ const product=await approveCapture(id,publishInput(v),superId);published.push(product.gtin);
+ for(const identifier of ['0306406152','9780306406157','978-0-306-40615-7'])expect((await lookupTeamIdentifier(identifier,other)).product?.gtin).toBe(product.gtin);
+ const duplicate=await ready(other);await prisma.productCapture.update({where:{id:duplicate},data:{draft:{...draft,barcode:'9780306406157'}}});
+ const rows=await teamCaptureViews([await prisma.productCapture.findUniqueOrThrow({where:{id:duplicate}})]);expect(rows[0].existingProduct?.gtin).toBe(product.gtin);
+ await expect(submitTeamCapture(duplicate,other,{...v,barcode:'9780306406157'})).rejects.toThrow('already in the catalogue');
+ expect(await prisma.barcodeProduct.count({where:{gtin:product.gtin}})).toBe(1);
 });

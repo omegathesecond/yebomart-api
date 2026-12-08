@@ -5,6 +5,15 @@ export const SADC_MARKETS = ['AO','BW','KM','CD','SZ','LS','MG','MW','MU','MZ','
 
 /** A global product identity, never a scale label, internal SKU or guessed code. */
 export function normalizeGtin(barcode: string): string | null {
+  if(typeof barcode!=='string'||barcode.length>32)return null;
+  barcode=barcode.trim().replace(/[\s-]/g,'').toUpperCase();
+  if(/^\d{9}[\dX]$/.test(barcode)){
+    const checksum=[...barcode].reduce((sum,c,i)=>sum+(c==='X'?10:Number(c))*(10-i),0);
+    if(checksum%11!==0)return null;
+    const prefix='978'+barcode.slice(0,9);
+    const sum=[...prefix].reduce((n,c,i)=>n+Number(c)*(i%2?3:1),0);
+    barcode=prefix+((10-sum%10)%10);
+  }
   if (!/^(?:\d{8}|\d{12}|\d{13}|\d{14})$/.test(barcode)) return null;
   const digits = [...barcode].map(Number);
   const sum = digits.slice(0, -1).reverse().reduce((n, digit, i) => n + digit * (i % 2 ? 1 : 3), 0);
@@ -23,7 +32,7 @@ const httpsUrl = () => text(1500).custom((value, helpers) => {
   } catch { return helpers.error('any.invalid'); }
 });
 export const barcodeProductSchema = Joi.object({
-  barcode: Joi.string().trim().required().custom((value, helpers) => normalizeGtin(value) ? value : helpers.message({ custom: 'Use a valid EAN/UPC/GTIN barcode. Internal and variable-weight codes belong in the shop inventory.' })),
+  barcode: Joi.string().trim().max(32).required().custom((value, helpers) => normalizeGtin(value) ? value : helpers.message({ custom: 'Use a valid EAN/UPC/GTIN barcode or ISBN. Internal and variable-weight codes belong in the shop inventory.' })),
   name: Joi.string().trim().min(1).max(200).required(),
   brand: text(120), packLabel: text(120), category: text(100), imageUrl: httpsUrl(),
   markets: Joi.array().items(Joi.string().valid(...SADC_MARKETS)).unique().max(16).default([]),
@@ -50,6 +59,10 @@ export class BarcodeCatalogueService {
     const gtin = normalizeGtin(barcode);
     const product = gtin ? await prisma.barcodeProduct.findUnique({ where: { gtin }, select: publicFields }) : null;
     return { product, message: product ? 'Check the label and pack size before using these details.' : 'No shared catalogue match. Enter the name or read a clear product photo.' };
+  }
+  static async knownProducts(barcodes:string[]){
+    const gtins=[...new Set(barcodes.map(normalizeGtin).filter((g):g is string=>!!g))];
+    return gtins.length?prisma.barcodeProduct.findMany({where:{gtin:{in:gtins}},select:publicFields}):[];
   }
   static async list(query: { search: string; market?: string; page: number; limit: number }) {
     const where = {

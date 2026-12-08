@@ -5,7 +5,7 @@ import Joi from 'joi';
 import { prisma } from '@config/prisma';
 import { validateProductPhoto, storeProductImage, PhotoFile } from './image-storage.service';
 import { readProductPhoto, mergeProductPhotos } from './product-photo.service';
-import { normalizeGtin, barcodeProductSchema } from './barcode-catalogue.service';
+import { normalizeGtin, barcodeProductSchema, BarcodeCatalogueService } from './barcode-catalogue.service';
 
 export class CaptureError extends Error { constructor(message:string,public status=400){super(message);} }
 const storage = new Storage({ retryOptions:{totalTimeout:20,maxRetries:1} });
@@ -148,7 +148,7 @@ export async function readBarcodePhoto(c:any){
 }
 export const teamReviewSchema=Joi.object({
  name:Joi.string().trim().min(1).max(200).required(),
- barcode:Joi.string().trim().required().custom((v,h)=>normalizeGtin(v)?v:h.message({custom:'Check or scan a valid package barcode.'})),
+ barcode:Joi.string().trim().max(32).required().custom((v,h)=>normalizeGtin(v)?v:h.message({custom:'Check or scan a valid package barcode or ISBN.'})),
  brand:Joi.string().trim().max(120).allow('').required(),packLabel:Joi.string().trim().max(120).allow('').required(),
  category:Joi.string().trim().max(100).allow('').required(),confirmed:Joi.valid(true).required(),
 }).unknown(false);
@@ -179,4 +179,18 @@ export async function returnTeamCapture(id:string,note:string){
   if(c.approvedAt||!c.submittedAt)throw new CaptureError('Only submitted products can be returned.',409);
   return captureView(await tx.productCapture.update({where:{id},data:{submittedAt:null,reviewNote:note}}));
  });
+}
+
+export async function lookupTeamIdentifier(identifier:string,teamMemberId:string,captureId?:string){
+ const gtin=normalizeGtin(identifier);if(!gtin)throw new CaptureError('Enter a valid barcode or ISBN. Check the printed digits.');
+ const {product}=await BarcodeCatalogueService.lookup(identifier);
+ const pending=product?false:!!await prisma.productCapture.findFirst({where:{gtin,submittedAt:{not:null},approvedAt:null,
+  ...(captureId?{NOT:{id:captureId,teamMemberId}}:{})},select:{id:true}});
+ return {product,pending,message:product?'Already in the database. Use the existing product record.':pending?'This barcode or ISBN is already awaiting review. Do not add another product.':'Not in the shared database yet. Photograph the product to add it.'};
+}
+export async function teamCaptureViews(rows:any[]){
+ const identifier=(c:any)=>c.barcode||(c.draft as any)?.barcode||'';
+ const known=await BarcodeCatalogueService.knownProducts(rows.map(identifier));
+ const products=new Map(known.map(p=>[p.gtin,p]));
+ return rows.map(c=>({...captureView(c),existingProduct:products.get(normalizeGtin(identifier(c))||'')||null}));
 }
