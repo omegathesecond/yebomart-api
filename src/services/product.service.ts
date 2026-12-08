@@ -1,3 +1,4 @@
+import { canonicalProductCategory } from "./product-category.service";
 import { prisma } from "@config/prisma";
 import { Prisma } from "@prisma/client";
 import { captureProductImage } from "./product-capture.service";
@@ -95,7 +96,7 @@ export class ProductService {
           sku: input.sku,
           name: input.name,
           description: input.description,
-          category: input.category,
+          category: input.category===undefined?undefined:canonicalProductCategory(input.category),
           costPrice: input.costPrice,
           sellPrice: input.sellPrice,
           trackStock: input.trackStock ?? true,
@@ -238,6 +239,7 @@ export class ProductService {
   ) {
     const database = transaction || prisma;
     rejectStockEdit(data);
+    if(data.category!==undefined)data={...data,category:canonicalProductCategory(data.category)};
     // Verify product belongs to shop
     const existing = await database.product.findFirst({
       where: { id: productId, shopId },
@@ -356,7 +358,7 @@ export class ProductService {
               where: { id: existing.id },
               data: {
                 name: product.name,
-                category: product.category,
+                category: product.category===undefined?undefined:canonicalProductCategory(product.category),
                 costPrice: product.costPrice,
                 sellPrice: product.sellPrice,
                 reorderAt: product.reorderAt ?? existing.reorderAt,

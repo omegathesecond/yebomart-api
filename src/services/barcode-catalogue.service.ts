@@ -1,4 +1,5 @@
 import Joi from 'joi';
+import {canonicalProductCategory} from './product-category.service';
 import { prisma } from '@config/prisma';
 
 export const SADC_MARKETS = ['AO','BW','KM','CD','SZ','LS','MG','MW','MU','MZ','NA','SC','ZA','TZ','ZM','ZW'];
@@ -34,7 +35,7 @@ const httpsUrl = () => text(1500).custom((value, helpers) => {
 export const barcodeProductSchema = Joi.object({
   barcode: Joi.string().trim().max(32).required().custom((value, helpers) => normalizeGtin(value) ? value : helpers.message({ custom: 'Use a valid EAN/UPC/GTIN barcode or ISBN. Internal and variable-weight codes belong in the shop inventory.' })),
   name: Joi.string().trim().min(1).max(200).required(),
-  brand: text(120), packLabel: text(120), category: text(100), imageUrl: httpsUrl(),
+  brand: text(120), packLabel: text(120), category: text(100).custom(canonicalProductCategory), imageUrl: httpsUrl(),
   markets: Joi.array().items(Joi.string().valid(...SADC_MARKETS)).unique().max(16).default([]),
   source: Joi.string().trim().min(1).max(200).required(), sourceUrl: httpsUrl(),
 }).unknown(false);
@@ -80,7 +81,7 @@ export class BarcodeCatalogueService {
     if (gtins.some(g => !g) || new Set(gtins).size !== gtins.length) throw new CatalogueConflict('The import contains invalid or duplicate barcodes. Nothing was saved.');
     try {
       // No skipDuplicates or upsert: an import cannot silently overwrite a reviewed identity.
-      return await prisma.$transaction(products.map((p, i) => prisma.barcodeProduct.create({ data: { ...p, gtin: gtins[i]!, updatedBy: adminId }, select: publicFields })));
+      return await prisma.$transaction(products.map((p, i) => prisma.barcodeProduct.create({ data: { ...p, category:canonicalProductCategory(p.category), gtin: gtins[i]!, updatedBy: adminId }, select: publicFields })));
     } catch (error: any) {
       if (error.code === 'P2002') throw new CatalogueConflict('A barcode is already in the catalogue. Edit that entry instead. Nothing was imported.');
       throw error;
@@ -88,6 +89,6 @@ export class BarcodeCatalogueService {
   }
   static async update(gtin: string, product: BarcodeProductInput, adminId: string) {
     if (normalizeGtin(product.barcode) !== gtin) throw new CatalogueConflict('An existing entry’s barcode cannot be changed. Add a separate product for a different barcode.');
-    return prisma.barcodeProduct.update({ where: { gtin }, data: { ...product, updatedBy: adminId }, select: publicFields });
+    return prisma.barcodeProduct.update({ where: { gtin }, data: { ...product, category:canonicalProductCategory(product.category), updatedBy: adminId }, select: publicFields });
   }
 }

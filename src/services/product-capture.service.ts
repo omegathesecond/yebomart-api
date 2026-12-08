@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import { Storage } from '@google-cloud/storage';
 import { GoogleAuth } from 'google-auth-library';
 import Joi from 'joi';
+import {canonicalProductCategory} from './product-category.service';
 import { prisma } from '@config/prisma';
 import { validateProductPhoto, storeProductImage, PhotoFile } from './image-storage.service';
 import { readProductPhoto, mergeProductPhotos } from './product-photo.service';
@@ -75,14 +76,14 @@ export async function processCapture(id:string){
         return mergeProductPhotos(a,b);
       })(),
     ]);
-    if(label.status==='fulfilled')await prisma.productCapture.update({where:{id},data:{draft:label.value}});
+    if(label.status==='fulfilled')await prisma.productCapture.update({where:{id},data:{draft:{...label.value as object,category:canonicalProductCategory((label.value as any).category||'')}}});
     if(image.status==='rejected'||label.status==='rejected')throw new Error(image.status==='rejected'?'Product cutout failed':'Product label reading failed');
     await prisma.productCapture.update({where:{id},data:{status:'READY',error:null,leaseUntil:null}});
     if(c.teamMemberId)await queueExtractedTeamProduct(id,c.teamMemberId);
     return {done:true};
   }catch(error){
     console.error('Product capture processing failed',id,error instanceof Error?error.message:'Unknown error');
-    await prisma.productCapture.update({where:{id},data:{status:'FAILED',error:'Photo cleanup or label reading could not finish. Retry processing, or review the available photo and enter the name.',leaseUntil:null,nextAttemptAt:new Date(Date.now()+Math.min(300000,15000*2**c.attempts))}});
+    await prisma.productCapture.updateMany({where:{id,status:{not:'DELETED'}},data:{status:'FAILED',error:'Photo cleanup or label reading could not finish. Retry processing, or review the available photo and enter the name.',leaseUntil:null,nextAttemptAt:new Date(Date.now()+Math.min(300000,15000*2**c.attempts))}});
     throw new CaptureError('Product photo processing failed. The original is saved for retry.',502);
   }
 }
@@ -151,13 +152,14 @@ export const teamReviewSchema=Joi.object({
  name:Joi.string().trim().min(1).max(200).required(),
  barcode:Joi.string().trim().max(32).required().custom((v,h)=>normalizeGtin(v)?v:h.message({custom:'Check or scan a valid package barcode or ISBN.'})),
  brand:Joi.string().trim().max(120).allow('').required(),packLabel:Joi.string().trim().max(120).allow('').required(),
- category:Joi.string().trim().max(100).allow('').required(),confirmed:Joi.valid(true).required(),
+ category:Joi.string().trim().max(100).allow('').required().custom(canonicalProductCategory),confirmed:Joi.valid(true).required(),
 }).unknown(false);
 export async function submitTeamCapture(id:string,teamMemberId:string,input:unknown){
  const checked=teamReviewSchema.validate(input);if(checked.error)throw new CaptureError(checked.error.message);
  return storeTeamSubmission(id,teamMemberId,checked.value);
 }
 async function storeTeamSubmission(id:string,teamMemberId:string,input:any){
+ input={...input,category:canonicalProductCategory(input.category)};
  return prisma.$transaction(async tx=>{
   await tx.$queryRaw`SELECT id FROM "ProductCapture" WHERE id=${id} FOR UPDATE`;
   const c=await tx.productCapture.findFirst({where:{id,teamMemberId,shopId:null}});
@@ -204,7 +206,7 @@ export async function teamCaptureViews(rows:any[]){
 /** Photo-only collection: OCR drafts go to the reviewer without a collector form. */
 export async function queueExtractedTeamProduct(id:string,teamMemberId:string){
  const c=await ownTeamCapture(id,teamMemberId);const draft=c.draft as any;
- if(c.submittedAt||c.approvedAt||c.reviewNote)return;
+ if(c.status==='DELETED'||c.submittedAt||c.approvedAt||c.reviewNote)return;
  const gtin=normalizeGtin(draft?.barcode||'');
  if(!gtin||!draft?.name?.trim()){
   await prisma.productCapture.update({where:{id},data:{reviewNote:'The name or barcode was not clear. Check details or photograph it again.'}});return;
@@ -216,4 +218,23 @@ export async function queueExtractedTeamProduct(id:string,teamMemberId:string){
  catch(e:any){if(e.code!=='P2002'&&!(e instanceof CaptureError&&e.status===409))throw e;
   await prisma.productCapture.update({where:{id},data:{barcode:draft.barcode,gtin,reviewNote:'This barcode is already in the database or awaiting review. No duplicate was added.'}});
  }
+}
+
+/** Release the global identity while retaining the photographed submission as deletion history. */
+export async function deleteReviewedTeamCapture(id:string,expectedBarcode:string,expectedUpdatedAt:string,reviewer:string){
+ return prisma.$transaction(async tx=>{
+  await tx.$queryRaw`SELECT id FROM "ProductCapture" WHERE id=${id} FOR UPDATE`;
+  const c=await tx.productCapture.findFirst({where:{id,shared:true,shopId:null,teamMemberId:{not:null}}});
+  if(!c)throw new CaptureError('Staff product submission not found.',404);
+  if(c.status==='DELETED')throw new CaptureError('This submission has already been deleted.',409);
+  if(c.status==='PROCESSING')throw new CaptureError('Photo processing is still running. Wait for it to finish before deleting.',409);
+  const barcode=c.barcode||(c.draft as any)?.barcode||'';
+  if(c.updatedAt.toISOString()!==expectedUpdatedAt||barcode!==expectedBarcode)throw new CaptureError('This product changed. Refresh it before deleting.',409);
+  const gtin=normalizeGtin(barcode);
+  if(gtin&&await tx.productCapture.findFirst({where:{id:{not:id},gtin,submittedAt:{not:null},approvedAt:null}}))throw new CaptureError('Another submitted product holds this barcode. Review that submission before deleting this one.',409);
+  const catalogue=gtin?await tx.barcodeProduct.deleteMany({where:{gtin}}):{count:0};
+  const deletion={at:new Date().toISOString(),by:reviewer,barcode,gtin,approvedAt:c.approvedAt?.toISOString()||null,approvedBy:c.approvedBy,removedCatalogueRecord:catalogue.count>0};
+  await tx.productCapture.update({where:{id},data:{status:'DELETED',barcode:null,gtin:null,submittedAt:null,approvedAt:null,approvedBy:null,reviewNote:'Deleted by the reviewer. Take new front and barcode photos to add this product again.',draft:{...(c.draft as object||{}),deletion}}});
+  return {deleted:true,barcode,removedCatalogueRecord:catalogue.count>0};
+ });
 }
