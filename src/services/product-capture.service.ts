@@ -8,6 +8,11 @@ import { readProductPhoto, mergeProductPhotos } from './product-photo.service';
 import { normalizeGtin, barcodeProductSchema, BarcodeCatalogueService } from './barcode-catalogue.service';
 
 export class CaptureError extends Error { constructor(message:string,public status=400){super(message);} }
+// Cold photo-worker instances can take over 90 seconds to compile their image
+// processing kernels. Keep the claim longer than the worker request so another
+// scheduler invocation cannot reclaim a capture while that request is active.
+const PHOTO_WORKER_TIMEOUT_MS = 180_000;
+const CAPTURE_LEASE_MS = 300_000;
 const storage = new Storage({ retryOptions:{totalTimeout:20,maxRetries:1} });
 function bucket() { const name=process.env.CAPTURE_PHOTO_BUCKET;if(!name)throw new Error('Private capture storage is not configured');return storage.bucket(name); }
 function origin(){const value=process.env.YEBOMART_PUBLIC_API_URL;if(!value)throw new Error('Product photo URLs are not configured');return value.replace(/\/$/,'');}
@@ -56,14 +61,14 @@ export async function setCaptureBarcode(id:string,shopId:string,barcode:string){
 }
 export async function processCapture(id:string){
   const now=new Date();
-  const claimed=await prisma.productCapture.updateMany({where:{id,status:{in:['QUEUED','FAILED']},nextAttemptAt:{lte:now},attempts:{lt:5}},data:{status:'PROCESSING',leaseUntil:new Date(Date.now()+150000),attempts:{increment:1},error:null}});
+  const claimed=await prisma.productCapture.updateMany({where:{id,status:{in:['QUEUED','FAILED']},nextAttemptAt:{lte:now},attempts:{lt:5}},data:{status:'PROCESSING',leaseUntil:new Date(Date.now()+CAPTURE_LEASE_MS),attempts:{increment:1},error:null}});
   if(!claimed.count){const c=await prisma.productCapture.findUnique({where:{id}});if(!c || c.status==='READY' || c.approvedAt)return {done:true};throw new CaptureError('Photo processing is waiting for its next attempt.',503);}
   const c=await prisma.productCapture.findUniqueOrThrow({where:{id}});
   const outputKey=`captures/${c.shopId||'team_'+c.teamMemberId}/${c.id}/cutout.png`;
   try{
     const [original]=await bucket().file(c.imageKey).download();
     const [image,label]=await Promise.allSettled([
-      (async()=>{if(!c.processedKey){const url=process.env.PHOTO_WORKER_URL;if(!url)throw new Error('Photo worker is not configured');const client=await new GoogleAuth().getIdTokenClient(url);await client.request({url:url.replace(/\/$/,'')+'/cutout',method:'POST',data:{input_key:c.imageKey,output_key:outputKey},timeout:90000});}
+      (async()=>{if(!c.processedKey){const url=process.env.PHOTO_WORKER_URL;if(!url)throw new Error('Photo worker is not configured');const client=await new GoogleAuth().getIdTokenClient(url);await client.request({url:url.replace(/\/$/,'')+'/cutout',method:'POST',data:{input_key:c.imageKey,output_key:outputKey},timeout:PHOTO_WORKER_TIMEOUT_MS});}
         await prisma.productCapture.update({where:{id},data:{processedKey:outputKey}});
         if(c.shopId)await prisma.product.updateMany({where:{shopId:c.shopId,captureId:c.id},data:{imageUrl:imageUrl(c.id)}});
       })(),
