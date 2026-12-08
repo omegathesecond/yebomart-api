@@ -50,3 +50,5 @@ catalogueReviewRoutes.post('/captures/:id/approve',validateRequest(Joi.object({r
 catalogueReviewRoutes.post('/captures/:id/return',validateRequest(Joi.object({note:Joi.string().trim().min(1).max(500).required()}).unknown(false)),captureHandler(async(req,res)=>{
  await staffCapture(req.params.id);return ApiResponse.success(res,await capture.returnTeamCapture(req.params.id,req.body.note));
 }));
+
+catalogueReviewRoutes.post('/captures/:id/delete',validateRequest(Joi.object({confirmed:Joi.valid(true).required(),barcode:Joi.string().max(32).allow('').required(),updatedAt:Joi.string().isoDate().required()}).unknown(false)),captureHandler(async(req,res)=>ApiResponse.success(res,await capture.deleteReviewedTeamCapture(req.params.id,req.body.barcode,req.body.updatedAt,req.user!.id))));

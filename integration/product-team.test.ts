@@ -81,7 +81,7 @@ it('reads the printed brand, variant and multipack size from distinct photos wit
  provider.ai.mockResolvedValueOnce({draft:{...draft,name:'QA Orange Zero 6 × 330 ml',brand:'QA Drinks',packLabel:'6 × 330 ml'}})
   .mockResolvedValueOnce({draft:{name:'',brand:'',packLabel:'',category:'',barcode,evidence:'Visible barcode digits',warnings:[]}});
  await processCapture(id);const row=await prisma.productCapture.findUniqueOrThrow({where:{id}});
- expect(row.draft).toMatchObject({name:'QA Orange Zero 6 × 330 ml',brand:'QA Drinks',packLabel:'6 × 330 ml',category:'Drinks',barcode});
+ expect(row.draft).toMatchObject({name:'QA Orange Zero 6 × 330 ml',brand:'QA Drinks',packLabel:'6 × 330 ml',category:'Beverages',barcode});
  expect(provider.ai.mock.calls[before][1].image).toBe(front.buffer.toString('base64'));
  expect(provider.ai.mock.calls[before+1][1].image).toBe(barcodePhoto.buffer.toString('base64'));
  const unknown=mergeProductPhotos({...draft,brand:'',packLabel:''},{...draft,brand:'',packLabel:''});
@@ -166,4 +166,29 @@ it('central return-for-changes preserves the staff record and original photos',a
  const id=await ready(),v=input();await submitTeamCapture(id,collector,v);const before=await prisma.productCapture.findUniqueOrThrow({where:{id}});
  const result=await ceo('/captures/'+id+'/return',{note:'Barcode digits need a clearer photo'});expect(result.status).toBe(200);
  const after=await prisma.productCapture.findUniqueOrThrow({where:{id}});expect(after.submittedAt).toBeNull();expect(after.reviewNote).toContain('clearer');expect(after.teamMemberId).toBe(before.teamMemberId);expect(after.imageKey).toBe(before.imageKey);expect(after.barcodeImageKey).toBe(before.barcodeImageKey);
+});
+
+it('deletes a published barcode identity, releases the claim for new photos and retains deletion history',async()=>{
+ const id=await ready(),v={...input(),category:'Spices and Seasonings'};await submitTeamCapture(id,collector,v);
+ const publishedProduct=await approveCapture(id,publishInput(v),'ceo_central-reviewer');published.push(publishedProduct.gtin);
+ expect(publishedProduct.category).toBe('Spices & Seasonings');
+ const c=await prisma.productCapture.findUniqueOrThrow({where:{id}}),stockBefore=await prisma.product.count();
+ expect((await ceo('/captures/'+id+'/delete',{confirmed:false,barcode:v.barcode,updatedAt:c.updatedAt.toISOString()})).status).toBe(400);
+ expect((await ceo('/captures/'+id+'/delete',{confirmed:true,barcode:v.barcode,updatedAt:new Date(0).toISOString()})).status).toBe(409);
+ expect(await prisma.barcodeProduct.findUnique({where:{gtin:publishedProduct.gtin}})).not.toBeNull();
+ const result=await ceo('/captures/'+id+'/delete',{confirmed:true,barcode:v.barcode,updatedAt:c.updatedAt.toISOString()});expect(result.status).toBe(200);expect(result.body.data.removedCatalogueRecord).toBe(true);
+ expect(await prisma.barcodeProduct.findUnique({where:{gtin:publishedProduct.gtin}})).toBeNull();
+ const deleted=await prisma.productCapture.findUniqueOrThrow({where:{id}});expect(deleted.status).toBe('DELETED');expect(deleted.gtin).toBeNull();expect(deleted.barcode).toBeNull();expect(deleted.submittedAt).toBeNull();expect((deleted.draft as any).deletion.by).toBe('ceo_central-reviewer');expect((deleted.draft as any).deletion.barcode).toBe(v.barcode);expect(deleted.imageKey).toBe(c.imageKey);expect(await prisma.product.count()).toBe(stockBefore);
+ expect((await ceo('/captures?state=all&q='+v.barcode)).body.data.captures.some((r:any)=>r.id===id)).toBe(false);
+ expect((await ceo('/captures?state=deleted')).body.data.captures.some((r:any)=>r.id===id)).toBe(true);
+ const next=await ready(other);await submitTeamCapture(next,other,v);expect((await prisma.productCapture.findUniqueOrThrow({where:{id:next}})).submittedAt).not.toBeNull();
+ await expect(approveCapture(id,publishInput(v),'ceo_central-reviewer')).rejects.toThrow('submit');
+});
+it('will not delete in-flight processing or another submitted product’s barcode claim',async()=>{
+ const id=await ready(),v=input();await submitTeamCapture(id,collector,v);
+ const duplicate=await ready(other);await prisma.productCapture.update({where:{id:duplicate},data:{barcode:v.barcode,gtin:(await prisma.productCapture.findUniqueOrThrow({where:{id}})).gtin}});
+ const d=await prisma.productCapture.findUniqueOrThrow({where:{id:duplicate}});
+ expect((await ceo('/captures/'+duplicate+'/delete',{confirmed:true,barcode:v.barcode,updatedAt:d.updatedAt.toISOString()})).status).toBe(409);
+ const processing=await ready();const p=await prisma.productCapture.update({where:{id:processing},data:{status:'PROCESSING'}});
+ expect((await ceo('/captures/'+processing+'/delete',{confirmed:true,barcode:p.barcode||'',updatedAt:p.updatedAt.toISOString()})).status).toBe(409);
 });
