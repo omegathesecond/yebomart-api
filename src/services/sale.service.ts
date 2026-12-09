@@ -146,6 +146,10 @@ export class SaleService {
       throw new Error("One or more products not found");
     }
 
+    for (const product of products) {
+      if ((product.attributes as any)?.catalogueGtin && product.sellPrice <= 0)
+        throw new Error(`Set a selling price for ${product.name} in Products before selling it.`);
+    }
     const productMap = new Map(products.map((p) => [p.id, p]));
 
     if (input.quote) {

@@ -620,3 +620,9 @@ describe('SaleService.create — current discount permission', () => {
     }
   });
 });
+
+it('requires a selling price on a newly synced catalogue product before a sale',async()=>{
+ const product=seedProduct({shopId,quantity:20,costPrice:0,sellPrice:0,attributes:{catalogueGtin:'00036000291452'}});
+ await expect(SaleService.create(saleInput({items:[{productId:product.id,quantity:1}],amountPaid:0}))).rejects.toThrow('Set a selling price');
+ expect(table('sale')).toHaveLength(0);expect(table('product').find(p=>p.id===product.id)?.quantity).toBe(20);
+});
