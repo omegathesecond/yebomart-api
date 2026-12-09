@@ -1,3 +1,4 @@
+import {syncShopCatalogue} from '@services/shop-catalogue-sync.service';
 import { Response, NextFunction } from 'express';
 import { AuthRequest } from '@middleware/auth.middleware';
 import { BarcodeCatalogueService, CatalogueConflict } from '@services/barcode-catalogue.service';
@@ -33,3 +34,5 @@ export const productPhotoDraft = catalogueHandler(async (req, res) => {
   if (req.user?.type !== 'admin') await settlePendingCharge(req);
   return ApiResponse.success(res, draft);
 });
+
+export const catalogueSync = catalogueHandler(async (req,res)=>ApiResponse.success(res,await syncShopCatalogue(req.user!.shopId)));
