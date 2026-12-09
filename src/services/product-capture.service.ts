@@ -58,16 +58,24 @@ export async function setCaptureBarcode(id:string,shopId:string,barcode:string){
 }
 export async function processCapture(id:string){
   const now=new Date();
-  const claimed=await prisma.productCapture.updateMany({where:{id,status:{in:['QUEUED','FAILED']},nextAttemptAt:{lte:now},attempts:{lt:5}},data:{status:'PROCESSING',leaseUntil:new Date(Date.now()+150000),attempts:{increment:1},error:null}});
-  if(!claimed.count){const c=await prisma.productCapture.findUnique({where:{id}});if(!c || c.status==='READY' || c.approvedAt)return {done:true};throw new CaptureError('Photo processing is waiting for its next attempt.',503);}
-  const c=await prisma.productCapture.findUniqueOrThrow({where:{id}});
-  const outputKey=`captures/${c.shopId||'team_'+c.teamMemberId}/${c.id}/cutout.png`;
+  const c=await prisma.$transaction(async tx=>{
+    const claimed=await tx.productCapture.updateMany({where:{id,status:{in:['QUEUED','FAILED']},nextAttemptAt:{lte:now},attempts:{lt:5}},data:{status:'PROCESSING',leaseUntil:new Date(Date.now()+300000),attempts:{increment:1},error:null}});
+    return claimed.count ? tx.productCapture.findUniqueOrThrow({where:{id}}) : null;
+  });
+  if(!c){const current=await prisma.productCapture.findUnique({where:{id}});if(!current || current.status==='READY' || current.approvedAt)return {done:true};throw new CaptureError('Photo processing is waiting for its next attempt.',503);}
+  const attemptCaptureId=`${c.id}_${c.attempts}`;
+  const attemptInputKey=`captures/${c.shopId||'team_'+c.teamMemberId}/${attemptCaptureId}/${c.imageKey.split('/').pop()}`;
+  const outputKey=c.processedKey || `captures/${c.shopId||'team_'+c.teamMemberId}/${attemptCaptureId}/cutout.png`;
+  const activeAttempt={id,status:'PROCESSING' as const,attempts:c.attempts};
   try{
     const [original]=await bucket().file(c.imageKey).download();
     const [image,label]=await Promise.allSettled([
-      (async()=>{if(!c.processedKey){const url=process.env.PHOTO_WORKER_URL;if(!url)throw new Error('Photo worker is not configured');const client=await new GoogleAuth().getIdTokenClient(url);await client.request({url:url.replace(/\/$/,'')+'/cutout',method:'POST',data:{input_key:c.imageKey,output_key:outputKey},timeout:90000});}
-        await prisma.productCapture.update({where:{id},data:{processedKey:outputKey}});
-        if(c.shopId)await prisma.product.updateMany({where:{shopId:c.shopId,captureId:c.id},data:{imageUrl:imageUrl(c.id)}});
+      (async()=>{if(!c.processedKey){const url=process.env.PHOTO_WORKER_URL;if(!url)throw new Error('Photo worker is not configured');await bucket().file(c.imageKey).copy(bucket().file(attemptInputKey));const client=await new GoogleAuth().getIdTokenClient(url);await client.request({url:url.replace(/\/$/,'')+'/cutout',method:'POST',data:{input_key:attemptInputKey,output_key:outputKey},timeout:180000});}
+        await prisma.$transaction(async tx=>{
+          const updated=await tx.productCapture.updateMany({where:activeAttempt,data:{processedKey:outputKey}});
+          if(!updated.count)throw new Error('Photo processing attempt expired');
+          if(c.shopId)await tx.product.updateMany({where:{shopId:c.shopId,captureId:c.id},data:{imageUrl:imageUrl(c.id)}});
+        });
       })(),
       (async()=>{if(c.draft)return c.draft;
         const front={buffer:original,mimetype:photoMime(c.imageKey)};
@@ -77,14 +85,15 @@ export async function processCapture(id:string){
         return mergeProductPhotos(a,b);
       })(),
     ]);
-    if(label.status==='fulfilled')await prisma.productCapture.update({where:{id},data:{draft:{...label.value as object,category:canonicalProductCategory((label.value as any).category||'')}}});
+    if(label.status==='fulfilled'){const updated=await prisma.productCapture.updateMany({where:activeAttempt,data:{draft:{...label.value as object,category:canonicalProductCategory((label.value as any).category||'')}}});if(!updated.count)throw new Error('Photo processing attempt expired');}
     if(image.status==='rejected'||label.status==='rejected')throw new Error(image.status==='rejected'?'Product cutout failed':'Product label reading failed');
-    await prisma.productCapture.update({where:{id},data:{status:'READY',error:null,leaseUntil:null}});
+    const completed=await prisma.productCapture.updateMany({where:activeAttempt,data:{status:'READY',error:null,leaseUntil:null}});
+    if(!completed.count)throw new Error('Photo processing attempt expired');
     if(c.teamMemberId)await queueExtractedTeamProduct(id,c.teamMemberId);
     return {done:true};
   }catch(error){
     console.error('Product capture processing failed',id,error instanceof Error?error.message:'Unknown error');
-    await prisma.productCapture.updateMany({where:{id,status:{not:'DELETED'}},data:{status:'FAILED',error:'Photo cleanup or label reading could not finish. Retry processing, or review the available photo and enter the name.',leaseUntil:null,nextAttemptAt:new Date(Date.now()+Math.min(300000,15000*2**c.attempts))}});
+    await prisma.productCapture.updateMany({where:activeAttempt,data:{status:'FAILED',error:'Photo cleanup or label reading could not finish. Retry processing, or review the available photo and enter the name.',leaseUntil:null,nextAttemptAt:new Date(Date.now()+Math.min(300000,15000*2**c.attempts))}});
     throw new CaptureError('Product photo processing failed. The original is saved for retry.',502);
   }
 }
