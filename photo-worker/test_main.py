@@ -1,6 +1,6 @@
 import io
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from PIL import Image,ImageDraw
 import main
 
@@ -25,3 +25,14 @@ class CutoutTest(unittest.TestCase):
         self.assertEqual(result.mode,'RGBA');self.assertEqual(result.getpixel((0,0))[3],0);self.assertGreater(result.getchannel('A').getextrema()[1],200);self.assertLessEqual(max(result.size),720);self.assertLess(result.width,600)
     def test_key_validation_blocks_arbitrary_paths(self):
         with self.assertRaises(Exception):main.Cutout(input_key='../../secrets',output_key='foo')
+    def test_failure_logs_safe_reason_without_customer_content(self):
+        blob=MagicMock(size=123)
+        blob.download_as_bytes.return_value=b'private image bytes'
+        client=MagicMock()
+        client.bucket.return_value.blob.return_value=blob
+        body=main.Cutout(input_key='captures/shop/capture/original.jpg',output_key='captures/shop/capture/cutout.png')
+        with patch.dict('os.environ',{'CAPTURE_PHOTO_BUCKET':'private-bucket'}), patch.object(main.storage,'Client',return_value=client), patch.object(main,'product_cutout',side_effect=main.PhotoValidationError('empty_mask','private detail')), patch('builtins.print') as log:
+            with self.assertRaises(main.HTTPException): main.cutout(body)
+        message=' '.join(map(str,log.call_args.args))
+        self.assertIn('stage=processing code=empty_mask',message)
+        self.assertNotIn('private',message)

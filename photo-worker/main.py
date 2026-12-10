@@ -11,6 +11,11 @@ from rembg import new_session, remove
 Image.MAX_IMAGE_PIXELS = 25_000_000
 app = FastAPI()
 
+class PhotoValidationError(ValueError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
 @lru_cache(maxsize=1)
 def session():
     return new_session('u2net', providers=['CPUExecutionProvider'])
@@ -22,17 +27,17 @@ class Cutout(BaseModel):
 
 def product_cutout(data: bytes) -> bytes:
     if not data or len(data) > 6 * 1024 * 1024:
-        raise ValueError('Use a photo smaller than 6 MB')
+        raise PhotoValidationError('invalid_size', 'Use a photo smaller than 6 MB')
     with Image.open(io.BytesIO(data)) as source:
         if source.width * source.height > 25_000_000:
-            raise ValueError('Photo dimensions are too large')
+            raise PhotoValidationError('invalid_dimensions', 'Photo dimensions are too large')
         image = ImageOps.exif_transpose(source).convert('RGB')
         image.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
         result = remove(image, session=session(), post_process_mask=True).convert('RGBA')
     alpha = result.getchannel('A')
     box = alpha.point(lambda p: 255 if p >= 32 else 0).getbbox()
     if not box or (box[2]-box[0])*(box[3]-box[1]) < result.width*result.height*0.01:
-        raise ValueError('No clear product was found. Take a closer photograph of one item.')
+        raise PhotoValidationError('empty_mask', 'No clear product was found. Take a closer photograph of one item.')
     result = result.crop(box)
     result.thumbnail((640,640), Image.Resampling.LANCZOS)
     padding = max(12, round(max(result.size)*0.06))
@@ -52,16 +57,22 @@ def cutout(body: Cutout):
     bucket_name=os.environ.get('CAPTURE_PHOTO_BUCKET')
     if not bucket_name:
         raise HTTPException(503,'Capture storage is not configured')
+    stage = 'storage_metadata'
     try:
         bucket=storage.Client().bucket(bucket_name)
         original=bucket.blob(body.input_key)
         original.reload()
         if original.size is None or original.size > 6*1024*1024:
-            raise ValueError('The source photo is too large')
-        output=product_cutout(original.download_as_bytes(timeout=20))
+            raise PhotoValidationError('invalid_size', 'The source photo is too large')
+        stage = 'storage_download'
+        data = original.download_as_bytes(timeout=20)
+        stage = 'processing'
+        output=product_cutout(data)
+        stage = 'storage_upload'
         bucket.blob(body.output_key).upload_from_string(output,content_type='image/png',timeout=30)
         return {'key':body.output_key,'bytes':len(output),'model':'u2net'}
     except Exception as error:
         # Diagnostics stay in protected runtime logs; no fabricated cutout.
-        print('Product cutout failed:',type(error).__name__,flush=True)
+        code = error.code if isinstance(error, PhotoValidationError) else 'unexpected'
+        print('Product cutout failed:', 'stage='+stage, 'code='+code, 'type='+type(error).__name__, flush=True)
         raise HTTPException(502,'The product photo could not be cleaned. Try a clear photo of one item.') from error
