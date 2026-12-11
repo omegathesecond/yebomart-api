@@ -29,7 +29,8 @@ captureRoutes.patch('/:id',validateRequest(Joi.object({barcode:Joi.string().trim
 captureRoutes.post('/:id/process',captureHandler(async(req,res)=>{await capture.ownCapture(req.params.id,req.user!.shopId);ApiResponse.success(res,await capture.processCapture(req.params.id));}));
 captureRoutes.post('/:id/retry',captureHandler(async(req,res)=>{
   const c=await capture.ownCapture(req.params.id,req.user!.shopId);if(c.status!=='FAILED')throw new capture.CaptureError('Only failed processing can be retried.',409);
-  await prisma.productCapture.update({where:{id:c.id},data:{attempts:0,nextAttemptAt:new Date(),status:'QUEUED',error:null}});return ApiResponse.success(res,{queued:true});
+  if(capture.isRetakePhotoError(c.error))throw new capture.CaptureError(capture.RETAKE_PHOTO_ERROR,422);
+ await prisma.productCapture.update({where:{id:c.id},data:{attempts:0,nextAttemptAt:new Date(),status:'QUEUED',error:null}});return ApiResponse.success(res,{queued:true});
 }));
 export const adminCaptureRoutes=Router();
 adminCaptureRoutes.use(authenticateAdmin,requireAdminRole('ADMIN','SUPER_ADMIN','SUPPORT'));

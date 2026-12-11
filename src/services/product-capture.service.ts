@@ -9,12 +9,15 @@ import { validateProductPhoto, storeProductImage, PhotoFile } from './image-stor
 import { readProductPhoto, mergeProductPhotos } from './product-photo.service';
 import { normalizeGtin, barcodeProductSchema, BarcodeCatalogueService } from './barcode-catalogue.service';
 
+export const RETAKE_PHOTO_ERROR='No clear product was found. Take a new, closer photo of one item.';
+export const isRetakePhotoError=(error:unknown)=>error===RETAKE_PHOTO_ERROR;
+class PhotoRetakeRequired extends Error {}
 export class CaptureError extends Error { constructor(message:string,public status=400){super(message);} }
 const storage = new Storage({ retryOptions:{totalTimeout:20,maxRetries:1} });
 function bucket() { const name=process.env.CAPTURE_PHOTO_BUCKET;if(!name)throw new Error('Private capture storage is not configured');return storage.bucket(name); }
 function origin(){const value=process.env.YEBOMART_PUBLIC_API_URL;if(!value)throw new Error('Product photo URLs are not configured');return value.replace(/\/$/,'');}
 const imageUrl=(id:string,original=false)=>origin()+'/api/captures/'+id+'/image'+(original?'?original=true':'');
-export function captureView(c:any){return {teamMemberId:c.teamMemberId,hasBarcodePhoto:!!c.barcodeImageKey,submittedAt:c.submittedAt,reviewNote:c.reviewNote,id:c.id,barcode:c.barcode,shared:c.shared,status:c.status,draft:c.draft,error:c.error,approvedAt:c.approvedAt,createdAt:c.createdAt,updatedAt:c.updatedAt,imageUrl:c.processedKey?imageUrl(c.id):null,photoEditedAt:(c.draft as any)?.photoEdit?.at||null,originalUrl:imageUrl(c.id,true)};}
+export function captureView(c:any){return {teamMemberId:c.teamMemberId,hasBarcodePhoto:!!c.barcodeImageKey,submittedAt:c.submittedAt,reviewNote:c.reviewNote,id:c.id,barcode:c.barcode,shared:c.shared,status:c.status,draft:c.draft,error:c.error,retakeRequired:isRetakePhotoError(c.error),approvedAt:c.approvedAt,createdAt:c.createdAt,updatedAt:c.updatedAt,imageUrl:c.processedKey?imageUrl(c.id):null,photoEditedAt:(c.draft as any)?.photoEdit?.at||null,originalUrl:imageUrl(c.id,true)};}
 export async function ownCapture(id:string,shopId:string){const c=await prisma.productCapture.findFirst({where:{id,shopId}});if(!c)throw new CaptureError('Capture not found',404);return c;}
 export async function reserveCapture(input:{id:string;shopId:string;actorId:string;shared:boolean;imageHash:string;mimeType:string}) {
   const ext=({'image/jpeg':'jpg','image/png':'png','image/webp':'webp'} as Record<string,string>)[input.mimeType];
@@ -86,15 +89,21 @@ export async function processCapture(id:string){
       })(),
     ]);
     if(label.status==='fulfilled'){const updated=await prisma.productCapture.updateMany({where:activeAttempt,data:{draft:{...label.value as object,category:canonicalProductCategory((label.value as any).category||'')}}});if(!updated.count)throw new Error('Photo processing attempt expired');}
-    if(image.status==='rejected'||label.status==='rejected')throw new Error(image.status==='rejected'?'Product cutout failed':'Product label reading failed');
+    if(image.status==='rejected'){
+      const response=(image.reason as any)?.response;
+      if(response?.status===422 && response.data?.detail?.code==='empty_mask')throw new PhotoRetakeRequired();
+      throw new Error('Product cutout failed');
+    }
+    if(label.status==='rejected')throw new Error('Product label reading failed');
     const completed=await prisma.productCapture.updateMany({where:activeAttempt,data:{status:'READY',error:null,leaseUntil:null}});
     if(!completed.count)throw new Error('Photo processing attempt expired');
     if(c.teamMemberId)await queueExtractedTeamProduct(id,c.teamMemberId);
     return {done:true};
   }catch(error){
     console.error('Product capture processing failed',id,error instanceof Error?error.message:'Unknown error');
-    await prisma.productCapture.updateMany({where:activeAttempt,data:{status:'FAILED',error:'Photo cleanup or label reading could not finish. Retry processing, or review the available photo and enter the name.',leaseUntil:null,nextAttemptAt:new Date(Date.now()+Math.min(300000,15000*2**c.attempts))}});
-    throw new CaptureError('Product photo processing failed. The original is saved for retry.',502);
+    const retake=error instanceof PhotoRetakeRequired;
+    await prisma.productCapture.updateMany({where:activeAttempt,data:{status:'FAILED',error:retake?RETAKE_PHOTO_ERROR:'Photo cleanup or label reading could not finish. Retry processing, or review the available photo and enter the name.',leaseUntil:null,...(retake?{attempts:5}:{nextAttemptAt:new Date(Date.now()+Math.min(300000,15000*2**c.attempts))})}});
+    throw new CaptureError(retake?RETAKE_PHOTO_ERROR:'Product photo processing failed. The original is saved for retry.',retake?422:502);
   }
 }
 export async function runCaptureQueue(){

@@ -36,6 +36,7 @@ teamCaptureRoutes.get('/:id/image',captureHandler(async(req,res)=>{
 teamCaptureRoutes.post('/:id/retry',captureHandler(async(req,res)=>{
  const c=await capture.ownTeamCapture(req.params.id,req.user!.id);
  if(c.status!=='FAILED'||c.submittedAt||c.approvedAt)throw new capture.CaptureError('Only failed, unsubmitted processing can be retried.',409);
+ if(capture.isRetakePhotoError(c.error))throw new capture.CaptureError(capture.RETAKE_PHOTO_ERROR,422);
  await prisma.productCapture.update({where:{id:c.id},data:{status:'QUEUED',attempts:0,nextAttemptAt:new Date(),error:null}});
  return ApiResponse.success(res,{queued:true});
 }));

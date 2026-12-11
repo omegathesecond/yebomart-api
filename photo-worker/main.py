@@ -75,4 +75,6 @@ def cutout(body: Cutout):
         # Diagnostics stay in protected runtime logs; no fabricated cutout.
         code = error.code if isinstance(error, PhotoValidationError) else 'unexpected'
         print('Product cutout failed:', 'stage='+stage, 'code='+code, 'type='+type(error).__name__, flush=True)
-        raise HTTPException(502,'The product photo could not be cleaned. Try a clear photo of one item.') from error
+        if isinstance(error, PhotoValidationError):
+            raise HTTPException(422, {'code': error.code}) from error
+        raise HTTPException(502,'The product photo could not be cleaned.') from error

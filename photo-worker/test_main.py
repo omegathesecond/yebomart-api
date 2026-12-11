@@ -32,7 +32,19 @@ class CutoutTest(unittest.TestCase):
         client.bucket.return_value.blob.return_value=blob
         body=main.Cutout(input_key='captures/shop/capture/original.jpg',output_key='captures/shop/capture/cutout.png')
         with patch.dict('os.environ',{'CAPTURE_PHOTO_BUCKET':'private-bucket'}), patch.object(main.storage,'Client',return_value=client), patch.object(main,'product_cutout',side_effect=main.PhotoValidationError('empty_mask','private detail')), patch('builtins.print') as log:
-            with self.assertRaises(main.HTTPException): main.cutout(body)
+            with self.assertRaises(main.HTTPException) as raised: main.cutout(body)
+        self.assertEqual(raised.exception.status_code,422)
+        self.assertEqual(raised.exception.detail,{'code':'empty_mask'})
         message=' '.join(map(str,log.call_args.args))
         self.assertIn('stage=processing code=empty_mask',message)
         self.assertNotIn('private',message)
+
+    def test_dependency_failure_remains_retryable(self):
+        blob=MagicMock(size=123)
+        blob.download_as_bytes.side_effect=RuntimeError('storage unavailable')
+        client=MagicMock()
+        client.bucket.return_value.blob.return_value=blob
+        body=main.Cutout(input_key='captures/shop/capture/original.jpg',output_key='captures/shop/capture/cutout.png')
+        with patch.dict('os.environ',{'CAPTURE_PHOTO_BUCKET':'private-bucket'}), patch.object(main.storage,'Client',return_value=client):
+            with self.assertRaises(main.HTTPException) as raised: main.cutout(body)
+        self.assertEqual(raised.exception.status_code,502)
