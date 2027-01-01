@@ -4,8 +4,8 @@ import {beforeAll,afterAll,expect,it,vi} from 'vitest';
 import express from 'express';
 import type {Server} from 'http';
 import bcrypt from 'bcrypt';
-const provider=vi.hoisted(()=>({upload:vi.fn(async()=>undefined),download:vi.fn(async(key:string)=>[Buffer.from(key.endsWith('/barcode.png')?'89504e470d0a1a0a02000000':'89504e470d0a1a0a01000000','hex')]),worker:vi.fn(async()=>({data:{}})),ai:vi.fn()}));
-vi.mock('@google-cloud/storage',()=>({Storage:class{bucket(){return {file:(key:string)=>({save:provider.upload,download:()=>provider.download(key)})};}}}));
+const provider=vi.hoisted(()=>({copy:vi.fn(async(_source:string,_target:string)=>undefined),upload:vi.fn(async()=>undefined),download:vi.fn(async(key:string)=>[Buffer.from(key.endsWith('/barcode.png')?'89504e470d0a1a0a02000000':'89504e470d0a1a0a01000000','hex')]),worker:vi.fn(async()=>({data:{}})),ai:vi.fn()}));
+vi.mock('@google-cloud/storage',()=>({Storage:class{bucket(){return {file:(key:string)=>({name:key,copy:(target:{name:string})=>provider.copy(key,target.name),save:provider.upload,download:()=>provider.download(key)})};}}}));
 vi.mock('google-auth-library',()=>({GoogleAuth:class{async getIdTokenClient(){return {request:provider.worker};}}}));
 vi.mock('../src/services/yeboai.client',()=>({yeboAI:provider.ai}));
 vi.mock('@yebo/mcp-server',()=>({extractBearerToken:(h?:string)=>h?.replace(/^Bearer /,''),JwksValidator:class{async verify(){throw new Error('Not YeboID');}}}));
@@ -73,7 +73,13 @@ it('reads both photos, prefers barcode evidence and reports conflicting identiti
  await processCapture(id);expect(provider.ai.mock.calls.length-before).toBe(2);
  const row=await prisma.productCapture.findUniqueOrThrow({where:{id}});expect(row.imageKey).toMatch(/^captures\/[a-zA-Z0-9_-]{1,100}\/[a-zA-Z0-9_-]{1,100}\/original\.(jpg|png|webp)$/);
  expect(row.processedKey).toMatch(/^captures\/[a-zA-Z0-9_-]{1,100}\/[a-zA-Z0-9_-]{1,100}\/cutout\.png$/);
- expect(row.imageKey.split('/').slice(0,-1)).toEqual(row.processedKey!.split('/').slice(0,-1));
+ const prefix = `captures/team_${collector}/${id}_${row.attempts}`;
+ const inputKey = `${prefix}/${row.imageKey.split('/').pop()}`;
+ expect(row.processedKey).toBe(`${prefix}/cutout.png`);
+ expect(provider.copy).toHaveBeenCalledWith(row.imageKey, inputKey);
+ expect(provider.worker).toHaveBeenCalledWith(expect.objectContaining({
+   data: { input_key: inputKey, output_key: row.processedKey },
+ }));
  expect(row.draft).toMatchObject({name:draft.name,barcode});expect((row.draft as any).warnings.join(' ')).toContain('different name');
  expect(mergeProductPhotos({...draft,barcode:code()},{...draft,barcode}).barcode).toBe('');
 });
