@@ -440,7 +440,13 @@ it("keeps a cash sale with the original cashier if another cashier retries", asy
   expect(await prisma.sale.count({ where: { shopId } })).toBe(1);
 });
 
-it("recovers a paid online ticket after cashier sale commit and interrupted ticket linkage", async () => {
+it.each([null, 1, 4])("recovers a paid online ticket after interrupted linkage with initial stock %s", async (initial) => {
+  if (initial !== null) {
+    await prisma.product.update({
+      where: { id: productId },
+      data: { trackStock: true, quantity: initial },
+    });
+  }
   const { reconcileRestaurantPayments } = await import(
     "../src/restaurant/worker"
   );
@@ -483,6 +489,20 @@ it("recovers a paid online ticket after cashier sale commit and interrupted tick
   });
   const sale = await prisma.sale.findFirstOrThrow({ where: { shopId } });
   expect(sale.userId).toBe(clerk.id);
+  const inventory = async () => ({
+    quantity: (await prisma.product.findUniqueOrThrow({ where: { id: productId } })).quantity,
+    moves: await prisma.stockLog.findMany({ where: { shopId, productId } }),
+  });
+  const afterSale = await inventory();
+  if (initial === null) {
+    expect(afterSale.moves).toHaveLength(0);
+  } else {
+    expect(afterSale.quantity).toBe(initial - 1);
+    expect(afterSale.moves).toMatchObject([{
+      type: "SALE", quantity: -1, previousQty: initial, newQty: initial - 1,
+      reference: sale.id, userId: clerk.id,
+    }]);
+  }
   expect(
     (
       await prisma.restaurantTicket.findUniqueOrThrow({
@@ -530,6 +550,7 @@ it("recovers a paid online ticket after cashier sale commit and interrupted tick
     where: { saleId: sale.id },
     data: { unitPrice: 40 },
   });
+  expect(await inventory()).toEqual(afterSale);
   const result = await reconcileRestaurantPayments();
   expect(result.failed).toBe(0);
   expect(
@@ -544,6 +565,15 @@ it("recovers a paid online ticket after cashier sale commit and interrupted tick
   expect(
     (await prisma.sale.findUniqueOrThrow({ where: { id: sale.id } })).userId,
   ).toBe(clerk.id);
-  await restaurant.recordSale(shopId, ticket.id);
+  expect(await inventory()).toEqual(afterSale);
+  // Simulate a second interruption and two workers observing it at once.
+  await prisma.restaurantTicket.update({
+    where: { id: ticket.id }, data: { saleId: null },
+  });
+  await Promise.all([restaurant.recordSale(shopId, ticket.id), restaurant.recordSale(shopId, ticket.id)]);
+  expect(await inventory()).toEqual(afterSale);
+  expect((await prisma.restaurantTicket.findUniqueOrThrow({ where: { id: ticket.id } })).saleId).toBe(sale.id);
+  expect(await prisma.saleItem.count({ where: { saleId: sale.id } })).toBe(1);
+  expect(provider).toHaveBeenCalledTimes(1);
   expect(await prisma.sale.count({ where: { shopId } })).toBe(1);
 });
