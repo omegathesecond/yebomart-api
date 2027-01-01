@@ -33,6 +33,7 @@ function isUniqueViolationOn(err: unknown, field: string): boolean {
   return String(target ?? "").includes(field);
 }
 
+export class CreditTenderError extends Error {}
 export class SaleDiscountError extends Error {}
 export class SaleDiscountPermissionError extends Error {}
 
@@ -91,6 +92,17 @@ export class SaleService {
    * Create a new sale
    */
   static async create(input: CreateSaleInput) {
+    // A pay-later sale books the full price as debt. Never discard a payment,
+    // including when a device retries a previously committed localId.
+    const isCredit = input.paymentMethod === "CREDIT";
+    const validateTender = () => {
+      if (isCredit && input.amountPaid !== 0) {
+        throw new CreditTenderError(
+          "Pay-later requires zero paid at checkout. Check any payment received before retrying.",
+        );
+      }
+    };
+
     // Idempotency: offline sales carry a client-generated `localId`. If the
     // device replays a queued sale (or a request whose response was lost on a
     // flaky link), return the already-committed sale instead of creating a
@@ -102,7 +114,10 @@ export class SaleService {
         where: { shopId: input.shopId, localId: input.localId },
         include: { items: true },
       });
-      if (existing) return existing;
+      if (existing) {
+        validateTender();
+        return existing;
+      }
     }
 
     // A missing userId denotes the authenticated shop owner (the controller
@@ -228,13 +243,6 @@ export class SaleService {
       taxRate: input.quote?.taxRate ?? shop.taxRate,
       taxInclusive: input.quote?.taxInclusive ?? shop.taxInclusive,
     });
-    // CREDIT ("on the book" / pay-later) sales: nothing is tendered now, so the
-    // amountPaid >= total guard is intentionally skipped and amountPaid/change
-    // are forced to 0 regardless of what the client sent. The full total is
-    // instead added to the customer's running balance via a CustomerCredit
-    // PURCHASE entry written inside the transaction below.
-    const isCredit = input.paymentMethod === "CREDIT";
-
     // A pay-later sale has to land on someone's book. Reject up front (the Joi
     // schema also enforces this) rather than silently posting an unattributable
     // credit sale.
@@ -242,7 +250,7 @@ export class SaleService {
       throw new Error("A customer is required for credit (pay-later) sales");
     }
 
-    const amountPaid = isCredit ? 0 : input.amountPaid;
+    const { amountPaid } = input;
     const change = isCredit ? 0 : amountPaid - totalAmount;
 
     if (change < 0) {
@@ -313,6 +321,8 @@ export class SaleService {
             });
             if (!customer) throw new Error("Customer not found");
           }
+
+          validateTender();
 
           // Decrement stock FIRST with an atomic, guarded write so an oversell
           // can never even create the sale. Doing this before tx.sale.create

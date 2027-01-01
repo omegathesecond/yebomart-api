@@ -84,6 +84,35 @@ async function sale(productId: string) {
     return error;
   }
 }
+it("refuses a payment on a pay-later sale without changing stock or debt", async () => {
+  const item = await product();
+  const localId = randomUUID();
+  const input = {
+    shopId, userId, customerId, localId,
+    items: [{ productId: item.id, quantity: 1 }],
+    amountPaid: 7.5,
+  };
+  const check = async () => {
+    expect(await prisma.sale.count({ where: { shopId } })).toBe(0);
+    expect(await prisma.stockLog.count({ where: { shopId } })).toBe(0);
+    expect((await prisma.product.findUniqueOrThrow({ where: { id: item.id } })).quantity).toBe(10);
+    expect((await prisma.customer.findUniqueOrThrow({ where: { id: customerId } })).balance).toBe(80);
+    expect(await prisma.customerCredit.count({ where: { shopId } })).toBe(1);
+  };
+  await expect(SaleService.create({ ...input, paymentMethod: "CASH" })).rejects.toThrow(/Insufficient payment/);
+  await check();
+  await expect(SaleService.create({ ...input, paymentMethod: "CREDIT" })).rejects.toThrow(/pay.later/i);
+  await check();
+  const corrected = { ...input, paymentMethod: "CREDIT" as const, amountPaid: 0 };
+  const saved = await SaleService.create(corrected);
+  expect(saved).toMatchObject({ amountPaid: 0, totalAmount: 15 });
+  expect((await SaleService.create(corrected)).id).toBe(saved.id);
+  await expect(SaleService.create({ ...corrected, amountPaid: 7.5 })).rejects.toThrow(/pay.later/i);
+  expect((await prisma.product.findUniqueOrThrow({ where: { id: item.id } })).quantity).toBe(9);
+  expect((await prisma.customer.findUniqueOrThrow({ where: { id: customerId } })).balance).toBe(95);
+  expect(await prisma.customerCredit.count({ where: { shopId } })).toBe(2);
+});
+
 async function manual(
   type = "PURCHASE",
   amount = 15,
