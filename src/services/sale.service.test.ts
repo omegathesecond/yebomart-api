@@ -162,6 +162,16 @@ describe('SaleService.create — offline idempotency', () => {
     expect(table('stockLog')).toHaveLength(1); // logged once
   });
 
+  it('rejects a different offline basket even when the first lookup raced the commit', async () => {
+    const product = seedProduct({shopId, sellPrice: 10, quantity: 100});
+    const input = saleInput({items: [{productId: product.id, quantity: 1}], amountPaid: 30, localId: 'conflicting-local'});
+    await SaleService.create(input);
+    vi.spyOn(prismaFake.sale, 'findFirst').mockResolvedValueOnce(null);
+    await expect(SaleService.create({...input, items: [{productId: product.id, quantity: 2}]})).rejects.toThrow(/different details/i);
+    expect(table('sale')).toHaveLength(1);
+    expect(table('stockLog')).toHaveLength(1);
+  });
+
   it('falls back to the existing sale when the unique constraint fires (race backstop)', async () => {
     const product = seedProduct({ shopId, sellPrice: 10, quantity: 100 });
     const input = saleInput({

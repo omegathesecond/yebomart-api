@@ -1,3 +1,4 @@
+import { DeviceConflict } from '@services/device-mutation.service';
 import { prisma } from '@config/prisma';
 import { Response } from 'express';
 import Joi from 'joi';
@@ -166,6 +167,10 @@ export class SaleController {
     } catch (error: any) {
       if (error instanceof SaleDiscountPermissionError) {
         ApiResponse.forbidden(res, error.message);
+        return;
+      }
+      if (error instanceof DeviceConflict) {
+        ApiResponse.conflict(res, error.message);
         return;
       }
       if (error instanceof CreditTenderError) {

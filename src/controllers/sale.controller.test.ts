@@ -350,6 +350,22 @@ describe('createSaleSchema — a credit sale must name a customer', () => {
 });
 
 describe('SaleController.create — credit ("on the book") sales', () => {
+  it('keeps the original customer receipt private when a credit ID is reused', async () => {
+    seedShop({ id: 'shop_1' });
+    const product = seedProduct({ shopId: 'shop_1', sellPrice: 10, quantity: 3 });
+    const customer = seedCustomer({ shopId: 'shop_1', balance: 0, creditLimit: 0 });
+    const input = { localId: 'one-offline-sale', customerId: customer.id, amountPaid: 0,
+      paymentMethod: 'CREDIT', items: [{productId: product.id, quantity: 1}] };
+    const saved = mockRes();
+    await SaleController.create(reqFor(input), saved);
+    expect(saved.statusCode).toBe(201);
+    const other = mockRes();
+    await SaleController.create(reqFor({...input, customerId: 'different'}), other);
+    expect(other.statusCode).toBe(409);
+    expect(other.body.success).toBe(false);
+    expect(other.body.data).toBeUndefined();
+  });
+
   it.each([0.01, 5, 10])('rejects a pay-later checkout with %s already paid', async amountPaid => {
     seedShop({ id: 'shop_1' });
     const product = seedProduct({ shopId: 'shop_1', sellPrice: 10, quantity: 3 });

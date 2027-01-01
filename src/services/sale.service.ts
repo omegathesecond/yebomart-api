@@ -1,3 +1,4 @@
+import { DeviceConflict } from "./device-mutation.service";
 import { lockSale } from "./return-entitlement";
 import { prisma } from "@config/prisma";
 import { Prisma, PaymentMethod, SaleStatus } from "@prisma/client";
@@ -103,21 +104,37 @@ export class SaleService {
       }
     };
 
-    // Idempotency: offline sales carry a client-generated `localId`. If the
-    // device replays a queued sale (or a request whose response was lost on a
-    // flaky link), return the already-committed sale instead of creating a
-    // duplicate / double-decrementing stock. This is the server-side half of
-    // the POS offline outbox; the @@unique([shopId, localId]) index is the
-    // race-proof backstop for the findFirst below.
-    if (input.localId) {
+    // Both a retry and the loser of a concurrent insert must match the same
+    // receipt. Compare submitted sale terms, never today's prices or stock.
+    const replay = async () => {
       const existing = await prisma.sale.findFirst({
         where: { shopId: input.shopId, localId: input.localId },
         include: { items: true },
       });
-      if (existing) {
-        validateTender();
-        return existing;
+      if (!existing) return null;
+      validateTender();
+      const lines = new Map(existing.items.map(item => [item.productId, item]));
+      const sameBasket = input.items.length === existing.items.length &&
+        input.items.every(item => {
+          const line = lines.get(item.productId);
+          return line && lines.delete(item.productId) &&
+            line.quantity === item.quantity && line.discount === (item.discount ?? 0);
+        });
+      if (!sameBasket ||
+          (existing.userId ?? null) !== (input.userId ?? null) ||
+          (existing.customerId ?? null) !== (input.customerId ?? null) ||
+          existing.paymentMethod !== input.paymentMethod ||
+          existing.amountPaid !== input.amountPaid ||
+          existing.discount !== (input.discount ?? 0)) {
+        throw new DeviceConflict(
+          "This sale ID was already used with different details. Check the original receipt before retrying.",
+        );
       }
+      return existing;
+    };
+    if (input.localId) {
+      const existing = await replay();
+      if (existing) return existing;
     }
 
     // A missing userId denotes the authenticated shop owner (the controller
@@ -448,10 +465,7 @@ export class SaleService {
         // localId — the loser hits the @@unique([shopId, localId]) constraint.
         // Return the winner's committed sale instead of surfacing a 500.
         if (input.localId && isUniqueViolationOn(err, "localId")) {
-          const existing = await prisma.sale.findFirst({
-            where: { shopId: input.shopId, localId: input.localId },
-            include: { items: true },
-          });
+          const existing = await replay();
           if (existing) return existing;
         }
 
