@@ -1,7 +1,8 @@
+import { DeviceConflict } from '@services/device-mutation.service';
 import { prisma } from '@config/prisma';
 import { Response } from 'express';
 import Joi from 'joi';
-import { SaleService, SaleDiscountError, SaleDiscountPermissionError } from '@services/sale.service';
+import { SaleService, CreditTenderError, SaleDiscountError, SaleDiscountPermissionError } from '@services/sale.service';
 import { ApiResponse } from '@utils/ApiResponse';
 import { AuthRequest } from '@middleware/auth.middleware';
 import { settlePendingCharge } from '@middleware/billing.middleware';
@@ -166,6 +167,14 @@ export class SaleController {
     } catch (error: any) {
       if (error instanceof SaleDiscountPermissionError) {
         ApiResponse.forbidden(res, error.message);
+        return;
+      }
+      if (error instanceof DeviceConflict) {
+        ApiResponse.conflict(res, error.message);
+        return;
+      }
+      if (error instanceof CreditTenderError) {
+        ApiResponse.error(res, error.message, 400, undefined, { code: 'CREDIT_TENDER_NOT_ALLOWED' });
         return;
       }
       if (error instanceof SaleDiscountError) {

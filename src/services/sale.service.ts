@@ -1,3 +1,4 @@
+import { DeviceConflict } from "./device-mutation.service";
 import { lockSale } from "./return-entitlement";
 import { prisma } from "@config/prisma";
 import { Prisma, PaymentMethod, SaleStatus } from "@prisma/client";
@@ -33,6 +34,7 @@ function isUniqueViolationOn(err: unknown, field: string): boolean {
   return String(target ?? "").includes(field);
 }
 
+export class CreditTenderError extends Error {}
 export class SaleDiscountError extends Error {}
 export class SaleDiscountPermissionError extends Error {}
 
@@ -91,17 +93,47 @@ export class SaleService {
    * Create a new sale
    */
   static async create(input: CreateSaleInput) {
-    // Idempotency: offline sales carry a client-generated `localId`. If the
-    // device replays a queued sale (or a request whose response was lost on a
-    // flaky link), return the already-committed sale instead of creating a
-    // duplicate / double-decrementing stock. This is the server-side half of
-    // the POS offline outbox; the @@unique([shopId, localId]) index is the
-    // race-proof backstop for the findFirst below.
-    if (input.localId) {
+    // A pay-later sale books the full price as debt. Never discard a payment,
+    // including when a device retries a previously committed localId.
+    const isCredit = input.paymentMethod === "CREDIT";
+    const validateTender = () => {
+      if (isCredit && input.amountPaid !== 0) {
+        throw new CreditTenderError(
+          "Pay-later requires zero paid at checkout. Check any payment received before retrying.",
+        );
+      }
+    };
+
+    // Both a retry and the loser of a concurrent insert must match the same
+    // receipt. Compare submitted sale terms, never today's prices or stock.
+    const replay = async () => {
       const existing = await prisma.sale.findFirst({
         where: { shopId: input.shopId, localId: input.localId },
         include: { items: true },
       });
+      if (!existing) return null;
+      validateTender();
+      const lines = new Map(existing.items.map(item => [item.productId, item]));
+      const sameBasket = input.items.length === existing.items.length &&
+        input.items.every(item => {
+          const line = lines.get(item.productId);
+          return line && lines.delete(item.productId) &&
+            line.quantity === item.quantity && line.discount === (item.discount ?? 0);
+        });
+      if (!sameBasket ||
+          (existing.userId ?? null) !== (input.userId ?? null) ||
+          (existing.customerId ?? null) !== (input.customerId ?? null) ||
+          existing.paymentMethod !== input.paymentMethod ||
+          existing.amountPaid !== input.amountPaid ||
+          existing.discount !== (input.discount ?? 0)) {
+        throw new DeviceConflict(
+          "This sale ID was already used with different details. Check the original receipt before retrying.",
+        );
+      }
+      return existing;
+    };
+    if (input.localId) {
+      const existing = await replay();
       if (existing) return existing;
     }
 
@@ -228,13 +260,6 @@ export class SaleService {
       taxRate: input.quote?.taxRate ?? shop.taxRate,
       taxInclusive: input.quote?.taxInclusive ?? shop.taxInclusive,
     });
-    // CREDIT ("on the book" / pay-later) sales: nothing is tendered now, so the
-    // amountPaid >= total guard is intentionally skipped and amountPaid/change
-    // are forced to 0 regardless of what the client sent. The full total is
-    // instead added to the customer's running balance via a CustomerCredit
-    // PURCHASE entry written inside the transaction below.
-    const isCredit = input.paymentMethod === "CREDIT";
-
     // A pay-later sale has to land on someone's book. Reject up front (the Joi
     // schema also enforces this) rather than silently posting an unattributable
     // credit sale.
@@ -242,7 +267,7 @@ export class SaleService {
       throw new Error("A customer is required for credit (pay-later) sales");
     }
 
-    const amountPaid = isCredit ? 0 : input.amountPaid;
+    const { amountPaid } = input;
     const change = isCredit ? 0 : amountPaid - totalAmount;
 
     if (change < 0) {
@@ -313,6 +338,8 @@ export class SaleService {
             });
             if (!customer) throw new Error("Customer not found");
           }
+
+          validateTender();
 
           // Decrement stock FIRST with an atomic, guarded write so an oversell
           // can never even create the sale. Doing this before tx.sale.create
@@ -438,10 +465,7 @@ export class SaleService {
         // localId — the loser hits the @@unique([shopId, localId]) constraint.
         // Return the winner's committed sale instead of surfacing a 500.
         if (input.localId && isUniqueViolationOn(err, "localId")) {
-          const existing = await prisma.sale.findFirst({
-            where: { shopId: input.shopId, localId: input.localId },
-            include: { items: true },
-          });
+          const existing = await replay();
           if (existing) return existing;
         }
 
