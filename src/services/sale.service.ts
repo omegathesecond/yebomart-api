@@ -1,7 +1,7 @@
 import { DeviceConflict } from "./device-mutation.service";
 import { lockSale } from "./return-entitlement";
 import { prisma } from "@config/prisma";
-import { Prisma, PaymentMethod, SaleStatus } from "@prisma/client";
+import { Prisma, PaymentMethod, SaleStatus, type RestaurantTicket } from "@prisma/client";
 import { paginate, paginationMeta } from "@utils/pagination";
 import { computeTax } from "@utils/tax";
 import { ShopService } from "./shop.service";
@@ -92,7 +92,7 @@ export class SaleService {
   /**
    * Create a new sale
    */
-  static async create(input: CreateSaleInput) {
+  static async create(input: CreateSaleInput, paidTicket?: RestaurantTicket) {
     // A pay-later sale books the full price as debt. Never discard a payment,
     // including when a device retries a previously committed localId.
     const isCredit = input.paymentMethod === "CREDIT";
@@ -113,6 +113,19 @@ export class SaleService {
       });
       if (!existing) return null;
       validateTender();
+      // A signed-in cashier may have posted an online order just before
+      // the payment reconciler. Only the restaurant service supplies a
+      // database ticket outside the POS payload. Never reassign the sale.
+      const confirmingOnline = paidTicket !== undefined &&
+        input.userId === undefined && input.paymentMethod === "CARD" &&
+        input.localId === "restaurant:" + paidTicket.id &&
+        paidTicket.shopId === input.shopId && paidTicket.status !== "CANCELLED" &&
+        paidTicket.paymentMethod === "ONLINE" && paidTicket.paymentStatus === "PAID" &&
+        !!paidTicket.checkoutId && !!paidTicket.chargeId &&
+        (paidTicket.saleId === null || paidTicket.saleId === existing.id) &&
+        existing.status === "COMPLETED" && existing.totalAmount === paidTicket.totalMinor / 100 &&
+        existing.totalAmount === input.amountPaid && !!input.quote &&
+        existing.items.every(line => line.unitPrice === input.quote!.prices[line.productId]);
       const lines = new Map(existing.items.map(item => [item.productId, item]));
       const sameBasket = input.items.length === existing.items.length &&
         input.items.every(item => {
@@ -121,7 +134,7 @@ export class SaleService {
             line.quantity === item.quantity && line.discount === (item.discount ?? 0);
         });
       if (!sameBasket ||
-          (existing.userId ?? null) !== (input.userId ?? null) ||
+          (paidTicket ? !confirmingOnline : (existing.userId ?? null) !== (input.userId ?? null)) ||
           (existing.customerId ?? null) !== (input.customerId ?? null) ||
           existing.paymentMethod !== input.paymentMethod ||
           existing.amountPaid !== input.amountPaid ||

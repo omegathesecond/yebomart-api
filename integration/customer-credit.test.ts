@@ -271,3 +271,90 @@ describe("Postgres credit serialization across real request paths", () => {
     await consistent(110);
   });
 });
+
+it("requires a customer from this shop on a new credit sale before changing inventory", async () => {
+  const foreignShop = await prisma.shop.create({
+    data: {
+      name: "Other shop",
+      ownerName: "Test owner",
+      ownerYeboidSub: randomUUID(),
+      ownerPhone: randomUUID(),
+    },
+  });
+  shops.push(foreignShop.id);
+  const outsider = await prisma.customer.create({
+    data: { shopId: foreignShop.id, name: "Other customer" },
+  });
+  const stock = await product();
+  const draft = {
+    shopId,
+    userId,
+    localId: randomUUID(),
+    paymentMethod: "CREDIT" as const,
+    amountPaid: 0,
+    items: [{ productId: stock.id, quantity: 1 }],
+  };
+  await expect(SaleService.create(draft)).rejects.toThrow(
+    /customer is required/i,
+  );
+  await expect(
+    SaleService.create({ ...draft, customerId: outsider.id }),
+  ).rejects.toThrow(/customer not found/i);
+  expect(await prisma.sale.count({ where: { shopId } })).toBe(0);
+  expect(await prisma.stockLog.count({ where: { shopId } })).toBe(0);
+  expect(
+    (await prisma.customer.findUniqueOrThrow({ where: { id: outsider.id } }))
+      .balance,
+  ).toBe(0);
+  expect(
+    (await prisma.product.findUniqueOrThrow({ where: { id: stock.id } }))
+      .quantity,
+  ).toBe(10);
+  await SaleService.create({ ...draft, customerId });
+  await consistent(95);
+});
+
+it.each([false, true])(
+  "same offline sale ID under a real database race, discount changed = %s",
+  async (changed) => {
+    const stock = await product();
+    const draft = {
+      shopId,
+      userId,
+      customerId,
+      localId: randomUUID(),
+      paymentMethod: "CREDIT" as const,
+      amountPaid: 0,
+      items: [{ productId: stock.id, quantity: 1 }],
+    };
+    receiptSequence = 0;
+    try {
+      const results = await lockedRace(
+        Prisma.sql`SELECT id FROM "Customer" WHERE id=${customerId} FOR UPDATE`,
+        [
+          () => SaleService.create(draft),
+          () => SaleService.create({ ...draft, discount: changed ? 1 : 0 }),
+        ],
+      );
+      receiptSequence = null;
+      const sale = await prisma.sale.findFirstOrThrow({ where: { shopId } });
+      expect(results.filter((r) => r.status === "rejected")).toHaveLength(
+        changed ? 1 : 0,
+      );
+      for (const r of results) {
+        if (r.status === "fulfilled") expect(r.value.id).toBe(sale.id);
+        else expect(r.reason.message).toMatch(/different details/i);
+      }
+      expect(await prisma.sale.count({ where: { shopId } })).toBe(1);
+      expect(await prisma.stockLog.count({ where: { shopId } })).toBe(1);
+      expect(
+        (await prisma.product.findUniqueOrThrow({ where: { id: stock.id } }))
+          .quantity,
+      ).toBe(9);
+      expect(await prisma.customerCredit.count({ where: { shopId } })).toBe(2);
+      await consistent(80 + sale.totalAmount);
+    } finally {
+      receiptSequence = null;
+    }
+  },
+);

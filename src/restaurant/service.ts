@@ -529,7 +529,7 @@ export async function recordSale(
       taxRate: t.taxRate,
       taxInclusive: t.taxInclusive,
     },
-  });
+  }, t.paymentMethod === "ONLINE" && userId === undefined ? t : undefined);
   await prisma.restaurantTicket.update({
     where: { id },
     data: { saleId: sale.id, paymentStatus: "PAID", failure: null },
